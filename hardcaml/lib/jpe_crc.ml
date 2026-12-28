@@ -80,7 +80,8 @@ let create _scope (i : _ I.t) =
       ; of_int ~width:6 32
       ]
   in
-  let eff_w = mux2 (i.crc_width_ext ==:. 0) legacy_w i.crc_width_ext in
+  let eff_w_raw = mux2 (i.crc_width_ext ==:. 0) legacy_w i.crc_width_ext in
+  let eff_w = mux2 (eff_w_raw >:. 32) (of_int ~width:6 32) eff_w_raw in
   let w_idx = select (eff_w -:. 1) 4 0 in
 
   (* 32-entry mask lookup: mask(k) = (1 << (k+1)) - 1 *)

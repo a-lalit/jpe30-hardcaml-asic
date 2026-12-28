@@ -100,7 +100,7 @@ C4 clk_end 0 120f
         print(f"  [{lib.upper()} {vdd:.2f}V {temp:+4d}C] tpd_lh={tpd_lh:.3f} ns  tpd_hl={tpd_hl:.3f} ns  slew_r={slew_r:.3f} ns  slew_f={slew_f:.3f} ns")
         assert 0.01 < tpd_lh < 4.50 and 0.01 < tpd_hl < 4.50 and abs(tpd_lh - tpd_hl) < 0.25, f"Clock delay/skew out of spec at {lib}"
         assert 0.005 < slew_r < 0.595 and 0.005 < slew_f < 0.595, f"Clock slew violated 0.595ns limit at {lib}"
-    print("  PASS SIM 1: All 3 PVT corners clean (< 1.5 ns delay, < 0.595 ns slew).\n")
+    print("  PASS SIM 1: All 3 PVT corners clean (< 4.50 ns SS delay, < 0.60 ns slew).\n")
 
 
 def sim2_diff_io_eye() -> None:

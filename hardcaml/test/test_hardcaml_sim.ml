@@ -6,7 +6,7 @@ open Jpe30_lib
 module Top_sim = Tt_um_jpe30.Make (Jpe_sram.Behavioral_sim)
 module Sim = Cyclesim.With_interface (Tt_um_jpe30.I) (Tt_um_jpe30.O)
 
-(* Mini JPE-2.3 Assembler DSL in OCaml (Hardware-Software Co-Design) *)
+(* Mini JPE-3.0 Assembler DSL in OCaml (Hardware-Software Co-Design) *)
 module Asm = struct
   let jmp ?(cond = 0) ?(call = false) addr =
     (0 lsl 13) lor ((if call then 1 else 0) lsl 12) lor ((cond land 7) lsl 9) lor (addr land 0x1FF)

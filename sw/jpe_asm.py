@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JPE-2.3 16-bit Deterministic Protocol Processor Assembler & Firmware Library.
+"""JPE-3.0 16-bit Deterministic Protocol Processor Assembler & Firmware Library.
 
 Contract enforcement (closes F3, F5, F7, F8):
   - IN / OUT are strictly 1-bit shift operations per instruction (cnt must be 1).
@@ -35,15 +35,33 @@ def enc_wait(src: str, pol: int = 1, idx: int = 0, dly: int = 0) -> int:
 
 def enc_in(src: str = "PINS", cnt: int = 1, crc: int = 0, cod: int = 0, side_dly: int = 0) -> int:
     if cnt != 1:
-        raise ValueError(f"JPE-2.3 IN shifts strictly 1 bit per instruction (got cnt={cnt})")
+        raise ValueError(f"JPE-3.0 IN shifts strictly 1 bit per instruction (got cnt={cnt})")
     return (0b010 << 13) | ((side_dly & 7) << 10) | (IN_SRC[src] << 7) | ((cnt & 0x1F) << 2) | ((crc & 1) << 1) | (cod & 1)
 
 
 def enc_out(dst: str = "PINS", cnt: int = 1, crc: int = 0, cod: int = 0, side_dly: int = 0) -> int:
     if cnt != 1:
-        raise ValueError(f"JPE-2.3 OUT shifts strictly 1 bit per instruction (got cnt={cnt})")
+        raise ValueError(f"JPE-3.0 OUT shifts strictly 1 bit per instruction (got cnt={cnt})")
     return (0b011 << 13) | ((side_dly & 7) << 10) | (OUT_DST[dst] << 7) | ((cnt & 0x1F) << 2) | ((crc & 1) << 1) | (cod & 1)
 
+
+
+# JPE-3.0 CSR Addresses & Split-Use SRAM Packet Helpers
+CSR_SYS_CTRL           = 0x00
+CSR_PEE0_LUT_CFG       = 0x12
+CSR_PEE0_CODEC_EXT     = 0x13
+CSR_PEE0_CRC_WIDTH_EXT = 0x16
+CSR_PEE1_LUT_CFG       = 0x32
+CSR_PEE1_CODEC_EXT     = 0x33
+CSR_PEE1_CRC_WIDTH_EXT = 0x36
+
+def enc_st_pkt(dly=0):
+    """Store ISR byte into Split-Use Hard SRAM packet buffer (addr 384 + dptr) and post-increment dptr."""
+    return enc_fifo("PUSH", block=0, sel=6, side_dly=dly)
+
+def enc_ld_pkt(dly=0):
+    """Load byte from Split-Use Hard SRAM packet buffer (addr 384 + dptr) into OSR and post-increment dptr."""
+    return enc_fifo("PULL", block=0, sel=6, side_dly=dly)
 
 def enc_fifo(direction: str, block: int = 1, sel: int = 0, side_dly: int = 0) -> int:
     d = 1 if direction == "PULL" else 0
@@ -613,7 +631,7 @@ PROGRAMS = {
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="jpe_asm.py",
-        description="JPE-2.3 16-bit Protocol Processor Assembler & Firmware CLI",
+        description="JPE-3.0 16-bit Protocol Processor Assembler & Firmware CLI",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="List built-in protocol firmware programs and word counts")
