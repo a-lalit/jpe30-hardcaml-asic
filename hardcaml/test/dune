@@ -1,0 +1,3 @@
+(executable
+ (name test_hardcaml_sim)
+ (libraries base stdio hardcaml jpe30_lib))

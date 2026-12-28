@@ -1,0 +1,21 @@
+name: spice
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  spice:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ngspice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+
+      - name: Run JPE-3.0 4-suite PVT & Monte Carlo SPICE verification
+        run: python3 spice/run_jpe30_spice.py

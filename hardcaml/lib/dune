@@ -1,0 +1,4 @@
+(library
+ (name jpe30_lib)
+ (libraries base stdio hardcaml)
+ (preprocess (pps ppx_jane ppx_deriving_hardcaml)))

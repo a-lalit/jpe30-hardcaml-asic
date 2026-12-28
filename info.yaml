@@ -1,0 +1,52 @@
+# Tiny Tapeout project information (JPE-3.0 Hardcaml RTL)
+project:
+  title:        "JPE-3.0 Dual-Engine Reprogrammable Protocol Emulator (Hardcaml)"
+  author:       "JPE-3.0 ASIC Team"
+  discord:      ""
+  description:  "Dual deterministic protocol execution engines (PEE0/PEE1) written in OCaml/Hardcaml with two 512x16 IHP CMOS5L SRAMs, hardware CRC-5/16/32, bit-stuffing, NCO fractional baud pacing, and SPI host interface."
+  language:     "Verilog"
+  clock_hz:     60000000
+
+  # Maximum 8x4 tile allocation for Jane Street Protocol Emulator ASIC Competition
+  tiles: "8x4"
+
+  # Top module name
+  top_module:  "tt_um_jpe30"
+
+  # Project Verilog source files inside src/ (generated from OCaml/Hardcaml)
+  source_files:
+    - "tt_um_jpe30_hardcaml.v"
+    - "sram_bb.v"
+
+pinout:
+  # Inputs (ui_in[7:0])
+  ui[0]: "HOST_CS_N (SPI active-low chip select)"
+  ui[1]: "HOST_SCLK (SPI Mode 0 host clock)"
+  ui[2]: "PEE0_RX0 (PEE0 primary input / UART RX / SPI MISO)"
+  ui[3]: "PEE0_RX1 (PEE0 auxiliary input 1 / trigger)"
+  ui[4]: "PEE0_RX2 (PEE0 auxiliary input 2)"
+  ui[5]: "PEE1_RX0 (PEE1 primary input / UART RX / SPI MISO)"
+  ui[6]: "PEE1_RX1 (PEE1 auxiliary input 1 / trigger)"
+  ui[7]: "PEE1_RX2 (PEE1 auxiliary input 2)"
+
+  # Outputs (uo_out[7:0])
+  uo[0]: "IRQ (active-high combined host interrupt: pee0_irq | pee1_irq)"
+  uo[1]: "PEE0_OUT0 (PEE0 primary output / UART TX / SPI MOSI / 10BASE-T TX)"
+  uo[2]: "PEE0_SS0 (PEE0 side-set 0 / SPI SCK)"
+  uo[3]: "PEE0_SS1 (PEE0 side-set 1 / SPI CS_N)"
+  uo[4]: "PEE1_OUT0 (PEE1 primary output / UART TX / SPI MOSI)"
+  uo[5]: "PEE1_SS0 (PEE1 side-set 0 / SPI SCK)"
+  uo[6]: "PEE1_SS1 (PEE1 side-set 1 / SPI CS_N)"
+  uo[7]: "PEE0_SS2 (PEE0 side-set 2)"
+
+  # Bidirectional pins (uio[7:0])
+  uio[0]: "HOST_MOSI (SPI host MOSI / QSPI IO0)"
+  uio[1]: "HOST_MISO (SPI host MISO / QSPI IO1, OE asserted when HOST_CS_N=0)"
+  uio[2]: "HOST_IO2 (reserved QSPI IO2, input)"
+  uio[3]: "HOST_IO3 (reserved QSPI IO3, input)"
+  uio[4]: "PEE0_BIDIR0 (PEE0 open-drain I2C SDA / USB D+)"
+  uio[5]: "PEE0_BIDIR1 (PEE0 open-drain I2C SCL / USB D-)"
+  uio[6]: "PEE1_BIDIR0 (PEE1 open-drain I2C SDA / USB D+)"
+  uio[7]: "PEE1_BIDIR1 (PEE1 open-drain I2C SCL / USB D-)"
+
+yaml_version: 6
