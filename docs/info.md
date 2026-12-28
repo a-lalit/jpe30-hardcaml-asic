@@ -17,7 +17,7 @@ Each of the two independent **Protocol Execution Engines (PEE0, PEE1)** combines
 ## How to test
 
 1. **Lean 4 Formal Proofs**: `lean formal/Jpe30Spec.lean`
-2. **RTL Simulation (14/14 Cocotb)**: `cd test && make && python3 -m cocotb_tools.check_results results.xml`
+2. **RTL Simulation (15/15 Cocotb)**: `cd test && make && python3 -m cocotb_tools.check_results results.xml`
 3. **Gate-Level Simulation**: `cd test && make GATES=yes`
 4. **PVT + Monte Carlo SPICE**: `python3 spice/run_jpe30_spice.py`
 

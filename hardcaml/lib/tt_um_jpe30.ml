@@ -120,8 +120,14 @@ module Make (Sram : Jpe_sram.S) = struct
     in
 
     let sys_ctrl = host.sys_ctrl in
-    let xbar_0to1_xfer = bit sys_ctrl 6 &: ~:pee0_rx_empty_w &: ~:pee1_tx_full_w in
-    let xbar_1to0_xfer = bit sys_ctrl 7 &: ~:pee1_rx_empty_w &: ~:pee0_tx_full_w in
+    let xbar_0to1_xfer =
+      bit sys_ctrl 6 &: ~:pee0_rx_empty_w &: ~:pee1_tx_full_w
+      &: ~:(host.pee1_tx_push) &: ~:(host.pee0_rx_pop)
+    in
+    let xbar_1to0_xfer =
+      bit sys_ctrl 7 &: ~:pee1_rx_empty_w &: ~:pee0_tx_full_w
+      &: ~:(host.pee0_tx_push) &: ~:(host.pee1_rx_pop)
+    in
     let sram_load_mode = bit sys_ctrl 4 in
 
     (* 4x 16-Byte atomic FIFOs *)

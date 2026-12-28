@@ -1,7 +1,7 @@
 # JPE-3.0 (`tt_um_jpe30`) — Hardcaml Universal Protocol Fabric ASIC
 
 [![GDS + Precheck + GL Sim](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml)
-[![RTL Tests (14/14)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
+[![RTL Tests (15/15)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
 [![Lean 4 Proofs](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml)
 [![PVT + Monte Carlo SPICE](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml)
 [![Docs](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml)
@@ -58,3 +58,24 @@ cd test && make && python3 -m cocotb_tools.check_results results.xml
 # 3. Run 4-suite PVT + Differential Eye + Open-Drain + 25-Run Monte Carlo SPICE
 python3 spice/run_jpe30_spice.py
 ```
+
+## Verified Post-Route Silicon Metrics (`ttihp27a` / IHP SG13CMOS5L)
+
+Measured directly from the official Tiny Tapeout LibreLane + KLayout `ttihp27a` flow (`tt_submission/stats/metrics.csv` and `precheck_reports/results.md`):
+
+| Metric | Measured Value | Target / Requirement |
+| :--- | :--- | :--- |
+| **Die / Core Area** | `1.225 mm²` / `1.208 mm²` (`8×4` tiles) | ≤ 8×4 tiles |
+| **Hard Macros & Stdcells** | `2× RM_IHPSG13_1P_512x16_c2_bm_bist` + `13,743` stdcells (`24.73%` util) | Dual 512×16 SRAM |
+| **Worst-Case Fmax (SS `1.08V, 125°C`)** | **`65.16 MHz`** (`+1.322 ns` setup slack, `+0.969 ns` hold slack) | ≥ 60.0 MHz (`0` vio) |
+| **Typical / Fast Fmax (TT / FF)** | **`104.44 MHz`** (TT) / **`161.06 MHz`** (FF), `0` setup/hold violations | `0` violations |
+| **Total Power (`nom_fast`)** | **`6.71 mW`** (`57.7 µW` leakage) | Low-power shuttle |
+| **LVS / Routing DRC / Antenna** | **`0` LVS errors, `0` routing DRC errors, `0` antenna violations** | `0` errors |
+| **Tiny Tapeout Official Precheck** | **10/10 PASS** (incl. KLayout SG13CMOS5L DRC, Pin, Boundary, Layer) | Clean precheck |
+| **Verification Suite** | **21 Lean 4 theorems (`0 sorry`)**, **15/15 Cocotb RTL + GL tests**, **4/4 SPICE** | Full-stack sign-off |
+
+*Note on `src/config.json`:* Single-layer `Metal4` PDN macro straps are extended via the `Project.ExtendPowerStripes` ODB plugin (`librelane_plugin_sram_pdn.py` / `odb_stripes.py`), and final foundry KLayout SG13CMOS5L DRC, pin-label, zero-area, layer, and boundary sign-off checks are enforced cleanly by Tiny Tapeout's official `precheck` workflow.
+
+## AI Tool Usage Disclosure
+
+In accordance with the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) rules: AI coding assistants (Gemini) were used during architecture exploration, Hardcaml RTL authoring, Lean 4 proof drafting, Cocotb/SPICE testbench development, and documentation drafting. Every architectural claim, theorem, RTL module, firmware image, and physical layout artifact was independently machine-verified via Lean 4.14.0 (`0 sorry`), OCaml/Hardcaml `dune runtest`, Verilator (`-Wall`, `0` warnings), Icarus Verilog + Cocotb RTL and post-route Gate-Level simulation (`15/15`), ngspice BSIM4 PVT/Monte Carlo simulation (`4/4`), and Tiny Tapeout's official `ttihp27a` LibreLane + KLayout precheck CI (`10/10`).

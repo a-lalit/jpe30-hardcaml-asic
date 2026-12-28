@@ -7,7 +7,7 @@ on:
 
 jobs:
   lean4:
-    runs-on: ubuntu-latest
+    runs-on: instabox-medium
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

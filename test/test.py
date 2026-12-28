@@ -1,5 +1,5 @@
 """
-JPE-2.3 (tt_um_jpe23) Comprehensive Self-Checking Cocotb Verification Suite
+JPE-3.0 (tt_um_jpe30) Comprehensive Self-Checking Cocotb Verification Suite
 Closes ALL Functional Findings F1-F8 with independent wire-level decoders & scoreboards:
   T1: Reset sync, SPI host R/W, SRAM readback, and F6 0-cycle boundary OE release on halt (including under SE0 override)
   T2: F1 atomic back-to-back FIFO PULL/PUSH + 16-deep burst + simultaneous full-boundary push/pop
@@ -1011,4 +1011,110 @@ async def test_14_split_sram_packet_buffer_and_zero_host_crossbar(dut):
     dut._log.info(
         f"PASS T14 (JPE-3.0 Fabric): Split-SRAM packet replay ({[hex(x) for x in replayed]}, SRAM[384]=0x{buf0:02X}) "
         f"& Zero-Host Crossbar PEE0->PEE1 ({[hex(out0), hex(out1)]}) verified!"
+    )
+
+
+@cocotb.test()
+async def test_15_jpe30_rx_lut_decode_can_destuff_smbus_and_rev_crossbar(dut):
+    """T15 (JPE-3.0 Full-Duplex): CAN RX 5-bit destuffing, LUT RX decode (0x87 & 0x66), SMBus CRC-8 (0x72), and reverse PEE1->PEE0 crossbar."""
+    # Part A: CAN RX 5-bit both-polarity destuffing (stuff_mode_ext=2, stuff_len_ext=5, legacy stuff_en=0!)
+    # Unstuffed byte = 0x07 (MSB-first: 0,0,0,0,0,1,1,1 -> after 5 zeros a stuffed '1' is inserted on wire!)
+    # Wire stream (9 bits): 0,0,0,0,0, [1 stuff], 1,1,1 -> RX must drop the stuffed '1' and recover 0x07!
+    drv = await reset_dut(dut)
+    prog_can_rx = [
+        jpe_asm.enc_cfg("STUFF_CLR"),
+        jpe_asm.enc_set("X", 8),               # 9 wire bits total (8 data + 1 stuffed)
+        jpe_asm.enc_wait("PIN", pol=1, idx=1),         # addr 2: strobe high on ui_in[5] (PEE0 pin 1)
+        jpe_asm.enc_in("PINS", 1, cod=1),    # sample ui_in[4] (PEE0 pin 0) with CODEC_EXT destuffer
+        jpe_asm.enc_wait("PIN", pol=0, idx=1),         # wait for strobe low
+        jpe_asm.enc_jmp(2, "X--"),
+        jpe_asm.enc_fifo("PUSH", 1, sel=0),
+        jpe_asm.enc_jmp(7, "ALWAYS"),
+    ]
+    await drv.load_sram(0, prog_can_rx)
+    await drv.write_reg(0x10, 0x00)            # MSB-first, legacy stuff_en=0!
+    await drv.write_reg(0x12, 0xCC)            # NRZ LUT
+    await drv.write_reg(0x13, 0x59)            # lut_en=1, 2phase=0, stuff_mode=2 (CAN), stuff_len=5
+    await drv.write_reg(0x00, 0x01)
+    wire_can = [0, 0, 0, 0, 0, 1, 1, 1, 1]
+    for b in wire_can:
+        base = int(dut.ui_in.value) & ~((1 << 2) | (1 << 3))
+        dut.ui_in.value = base | (b << 2) | (1 << 3)
+        await ClockCycles(dut.clk, 6)
+        dut.ui_in.value = base | (b << 2)
+        await ClockCycles(dut.clk, 6)
+    await ClockCycles(dut.clk, 20)
+    can_rx_byte = await drv.read_reg(0x24)
+    assert can_rx_byte == 0x07, f"T15A CAN RX destuff failed: got 0x{can_rx_byte:02X}, expected 0x07"
+
+    # Part B: Symmetric 8-entry LUT RX decode on Biphase-Mark (0x87) AND G.E. Thomas (0x66)
+    def lut_tx_pairs(lut, byte_val):
+        prev = 0
+        pairs = []
+        for i in range(7, -1, -1):
+            d = (byte_val >> i) & 1
+            p0 = (lut >> ((prev << 2) | (d << 1) | 0)) & 1
+            p1 = (lut >> ((prev << 2) | (d << 1) | 1)) & 1
+            pairs.extend([p0, p1])
+            prev = p1
+        return pairs
+
+    for name, lut_val, exp_byte in [("Biphase-Mark", 0x87, 0xA5), ("G.E. Thomas", 0x66, 0x3C)]:
+        drv = await reset_dut(dut)
+        prog_lut_rx = [
+            jpe_asm.enc_set("X", 15),          # 16 half-bits = 8 symbols
+            jpe_asm.enc_wait("PIN", pol=1, idx=1),     # addr 1
+            jpe_asm.enc_in("PINS", 1, cod=1),
+            jpe_asm.enc_wait("PIN", pol=0, idx=1),
+            jpe_asm.enc_jmp(1, "X--"),
+            jpe_asm.enc_fifo("PUSH", 1, sel=0),
+            jpe_asm.enc_jmp(6, "ALWAYS"),
+        ]
+        await drv.load_sram(0, prog_lut_rx)
+        await drv.write_reg(0x10, 0x00)        # MSB-first
+        await drv.write_reg(0x12, lut_val)
+        await drv.write_reg(0x13, 0x03)        # lut_en=1, lut_2phase=1, stuff=off
+        await drv.write_reg(0x00, 0x01)
+        for bit_v in lut_tx_pairs(lut_val, exp_byte):
+            base = int(dut.ui_in.value) & ~((1 << 2) | (1 << 3))
+            dut.ui_in.value = base | (bit_v << 2) | (1 << 3)
+            await ClockCycles(dut.clk, 6)
+            dut.ui_in.value = base | (bit_v << 2)
+            await ClockCycles(dut.clk, 6)
+        await ClockCycles(dut.clk, 20)
+        rx_b = await drv.read_reg(0x24)
+        assert rx_b == exp_byte, f"T15B LUT RX {name} (0x{lut_val:02X}) failed: got 0x{rx_b:02X}, expected 0x{exp_byte:02X}"
+
+    # Part C: SMBus CRC-8 (MSB-first, width=8, poly=0x07, init=0x00) on [0x31, 0x32] -> 0x72
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_can_stuffed_crc15_fw(num_bytes=2))
+    await drv.write_reg(0x10, 0x00)            # MSB-first
+    await drv.write_reg(0x13, 0x80)            # crc_msb_first=1
+    await drv.write_reg(0x16, 0x08)            # crc_width_ext=8
+    for off, val in [(0x18, 0x07), (0x19, 0x00), (0x1A, 0x00), (0x1B, 0x00)]:
+        await drv.write_reg(off, val)
+    for off in (0x1C, 0x1D, 0x1E, 0x1F):
+        await drv.write_reg(off, 0x00)
+    await drv.write_reg(0x20, 0x31)
+    await drv.write_reg(0x20, 0x32)
+    await drv.write_reg(0x00, 0x01)
+    await ClockCycles(dut.clk, 120)
+    crc8 = await drv.read_reg(0x24)
+    assert crc8 == 0x72, f"T15C SMBus CRC-8 failed: got 0x{crc8:02X}, expected 0x72"
+
+    # Part D: Reverse Zero-Host Hardware Stream Crossbar (PEE1 -> PEE0 via SYS_CTRL[7])
+    drv = await reset_dut(dut)
+    await drv.load_sram(1, jpe_asm.build_xbar_bridge_src_fw(num_bytes=2))
+    await drv.load_sram(0, jpe_asm.build_xbar_bridge_dst_fw(num_bytes=2))
+    await drv.write_reg(0x40, 0xCA)            # Load ONLY into PEE1 TX FIFO!
+    await drv.write_reg(0x40, 0xFE)
+    await drv.write_reg(0x00, 0x83)            # SYS_CTRL: run PEE0+PEE1 + xbar_1to0 (bit 7)!
+    await ClockCycles(dut.clk, 100)
+    out0 = await drv.read_reg(0x24)            # Read transformed bytes from PEE0 RX FIFO!
+    out1 = await drv.read_reg(0x24)
+    assert [out0, out1] == [0x35, 0x01], f"T15D Reverse Crossbar PEE1->PEE0 failed: got {[hex(out0), hex(out1)]}"
+
+    dut._log.info(
+        "PASS T15 (JPE-3.0 Full-Duplex): CAN RX 5b destuff=0x07, LUT RX 0x87=0xA5 & 0x66=0x3C, "
+        "SMBus CRC-8=0x72, Reverse Crossbar PEE1->PEE0=[0x35, 0x01] verified!"
     )

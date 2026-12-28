@@ -248,4 +248,56 @@ theorem halt_releases_oe_zero_cycle (se0Override : Bool) (oeReg : Nat) :
     effectiveOe false se0Override oeReg = 0 := by
   rfl
 
+
+/-- Exact 4-gate hardware LUT RX decoder (matches jpe_pee.ml lut_rx_1p / lut_rx_2p) -/
+def rxLutDecode (lut : Nat) (is2Phase prev p0 p1 : Bool) : Bool :=
+  let d1_p0 := lutStep lut prev true false
+  let d1_p1 := lutStep lut prev true true
+  if is2Phase then (p0 == d1_p0) && (p1 == d1_p1) else (p0 == d1_p0)
+
+/-- Theorem 4.3 (LUT RX-TX Symmetry): Hardware rxLutDecode exactly inverts txLutEncode for all 6 standard line codes -/
+theorem rxLutDecode_txLutEncode_all_six (prev d : Bool) :
+    (rxLutDecode LUT_NRZ          false prev (lutStep LUT_NRZ          prev d false) false = d) ∧
+    (rxLutDecode LUT_NRZI_USB     false prev (lutStep LUT_NRZI_USB     prev d false) false = d) ∧
+    (rxLutDecode LUT_MANCH_8023 true prev (lutStep LUT_MANCH_8023 prev d false) (lutStep LUT_MANCH_8023 prev d true) = d) ∧
+    (rxLutDecode LUT_MANCH_THOMAS true prev (lutStep LUT_MANCH_THOMAS prev d false) (lutStep LUT_MANCH_THOMAS prev d true) = d) ∧
+    (rxLutDecode LUT_DIFF_MANCH   true prev (lutStep LUT_DIFF_MANCH   prev d false) (lutStep LUT_DIFF_MANCH   prev d true) = d) ∧
+    (rxLutDecode LUT_BIPHASE_MARK true prev (lutStep LUT_BIPHASE_MARK prev d false) (lutStep LUT_BIPHASE_MARK prev d true) = d) := by
+  cases prev <;> cases d <;> decide
+
+/-- Hardware-enforced PC clamp (matches jpe_pee.ml sequential & JMP PC clamping) -/
+def nextPcClamp (pc : Nat) : Nat := if pc ≥ 383 then 0 else pc + 1
+def jmpTargetClamp (tgt : Nat) : Nat := if tgt ≥ 384 then 0 else tgt
+
+/-- Theorem 4.4: Hardware PC clamping unconditionally enforces pc < 384 (disjoint from packet SRAM) -/
+theorem pc_hardware_clamp_disjoint (pc tgt dptr : Nat) :
+    nextPcClamp pc < SPLIT_ADDR ∧
+    jmpTargetClamp tgt < SPLIT_ADDR ∧
+    nextPcClamp pc ≠ packetBufAddr dptr ∧
+    jmpTargetClamp tgt ≠ packetBufAddr dptr := by
+  unfold nextPcClamp jmpTargetClamp packetBufAddr SPLIT_ADDR SRAM_DEPTH
+  have hmod : dptr % 128 < 128 := Nat.mod_lt dptr (by decide)
+  split <;> split <;> omega
+
+
+/-! ## 5. Zero-Host Stream Crossbar FIFO Conservation & Host-Priority Collision Freedom -/
+
+/-- Exact hardware crossbar transfer predicate (matches tt_um_jpe30.ml xbar_0to1_xfer / xbar_1to0_xfer) -/
+def xbarXfer (en srcEmpty dstFull hostDstPush hostSrcPop : Bool) : Bool :=
+  en && !srcEmpty && !dstFull && !hostDstPush && !hostSrcPop
+
+/-- Theorem 5.1: Host-priority gating prevents any simultaneous host TX push or RX pop collision -/
+theorem xbar_host_mutex (en srcEmpty dstFull hostDstPush hostSrcPop : Bool)
+    (hHost : hostDstPush = true ∨ hostSrcPop = true) :
+    xbarXfer en srcEmpty dstFull hostDstPush hostSrcPop = false := by
+  unfold xbarXfer
+  cases hHost with | inl h1 => simp [h1] | inr h2 => simp [h2]
+
+/-- Theorem 5.2: Every crossbar byte transfer strictly conserves total buffered bytes (src + dst) -/
+theorem xbar_fifo_conservation (srcCount dstCount : Nat)
+    (hSrc : 1 ≤ srcCount) (hDst : dstCount < 16) :
+    (srcCount - 1) + (dstCount + 1) = srcCount + dstCount ∧
+    dstCount + 1 ≤ 16 := by
+  omega
+
 end Jpe30

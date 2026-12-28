@@ -74,6 +74,7 @@ let create scope (i : _ I.t) =
   let osr = Always.Variable.reg ~width:8 spec in
   let nrzi_state = Always.Variable.reg ~width:1 spec in
   let manch_phase = Always.Variable.reg ~width:1 spec in
+  let rx_p0 = Always.Variable.reg ~width:1 spec in
   let pins_in_prev = Always.Variable.reg ~width:8 spec in
 
   (* F5: Edge-wait latches so WAIT EDGE never misses edges between NCO pace ticks *)
@@ -199,11 +200,18 @@ let create scope (i : _ I.t) =
   let sram_data_addr = of_int ~width:2 3 @: dptr.value in  (* 384..511, provably disjoint from pc < 384 *)
   let sram_data_wdata = zero 8 @: isr.value in
 
-  (* Line coding: Legacy NRZI/Manchester + JPE-3.0 Universal 8-entry LUT *)
+  (* Line coding: Legacy NRZI/Manchester + JPE-3.0 Universal 8-entry LUT (symmetric TX & RX) *)
   let raw_in_bit = bit i.pins_in 0 in
   let nrzi_dec = ~:(raw_in_bit ^: nrzi_state.value) in
   let manch_dec = raw_in_bit ^: ~:(manch_phase.value) in
-  let dec_in_bit = mux2 eff_2phase manch_dec nrzi_dec in
+  let lut_bits = bits_lsb i.lut_cfg in
+  let lut_d1_p0 = mux (concat_msb [ nrzi_state.value; vdd; gnd ]) lut_bits in
+  let lut_d1_p1 = mux (concat_msb [ nrzi_state.value; vdd; vdd ]) lut_bits in
+  let lut_rx_1p = raw_in_bit ==: lut_d1_p0 in
+  let lut_rx_2p = (rx_p0.value ==: lut_d1_p0) &: (raw_in_bit ==: lut_d1_p1) in
+  let lut_dec = mux2 eff_2phase lut_rx_2p lut_rx_1p in
+  let legacy_dec = mux2 eff_2phase manch_dec nrzi_dec in
+  let dec_in_bit = mux2 lut_en lut_dec legacy_dec in
   let in_eff_bit = mux2 (bit instr 0) dec_in_bit raw_in_bit in
 
   let raw_out_bit = mux2 shift_r (bit osr.value 0) (bit osr.value 7) in
@@ -219,7 +227,8 @@ let create scope (i : _ I.t) =
     &: bit instr 1
     &: (~:(bit instr 0) |: ~:eff_2phase |: manch_phase.value)
   in
-  let in_crc_step = is_in &: bit instr 1 in
+  let in_sym_done = ~:(bit instr 0) |: ~:eff_2phase |: manch_phase.value in
+  let in_crc_step = is_in &: bit instr 1 &: in_sym_done in
   let crc_step_c = out_crc_step |: in_crc_step in
   let stuff_step_c =
     (is_out &: bit instr 0 &: ~:eff_2phase &: eff_stuff_active)
@@ -331,6 +340,8 @@ let create scope (i : _ I.t) =
            ; ret_sp <--. 0
            ; stack_ovf <--. 0
            ; manch_phase <--. 0
+           ; nrzi_state <--. 0
+           ; rx_p0 <--. 0
            ; irq_out <--. 0
            ; nco_acc <--. 0
            ; pins_in_prev <-- i.pins_in
@@ -383,7 +394,7 @@ let create scope (i : _ I.t) =
                                   ]
                               ]
                           ; dly_cnt <-- instr_dly
-                          ; when_ (~:stuff_repeat) [ pc <-- (pc.value +:. 1) ]
+                          ; when_ (~:stuff_repeat) [ pc <-- mux2 (pc.value >=:. 383) (zero 9) (pc.value +:. 1) ]
                           ; switch opcode
                               [ (* 3'b000: JMP / CALL (F8: overflow sets flag without corrupting stack or branching) *)
                                 of_int ~width:3 0,
@@ -399,7 +410,7 @@ let create scope (i : _ I.t) =
                                               ; ret_stack_0 <-- pc.value
                                               ; ret_sp <-- (ret_sp.value +:. 1)
                                               ]
-                                          ; pc <-- select instr 8 0
+                                          ; pc <-- mux2 (select instr 8 0 >=:. 384) (zero 9) (select instr 8 0)
                                           ; pipe_valid <--. 0
                                           ]
                                       ]
@@ -409,10 +420,15 @@ let create scope (i : _ I.t) =
                               ; (* 3'b010: IN *)
                                 of_int ~width:3 2,
                                   [ when_ (bit instr 0)
-                                      [ nrzi_state <-- raw_in_bit
-                                      ; manch_phase <-- ~:(manch_phase.value)
+                                      [ if_ eff_2phase
+                                          [ manch_phase <-- ~:(manch_phase.value)
+                                          ; if_ (~:(manch_phase.value))
+                                              [ rx_p0 <-- raw_in_bit ]
+                                              [ nrzi_state <-- raw_in_bit ]
+                                          ]
+                                          [ nrzi_state <-- raw_in_bit ]
                                       ]
-                                  ; when_ (~:(stuff_en &: stuff_hit &: bit instr 0))
+                                  ; when_ (in_sym_done &: ~:(eff_stuff_active &: stuff_hit &: bit instr 0))
                                       [ switch (select instr 9 7)
                                           [ of_int ~width:3 0,
                                               [ isr <--
