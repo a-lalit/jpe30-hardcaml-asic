@@ -3,8 +3,8 @@ create_clock -name clk -period 16.67 [get_ports clk]
 set_clock_uncertainty 0.25 [get_clocks clk]
 set_clock_transition 0.25 [get_clocks clk]
 
-set_input_delay -clock clk -max 3.0 [remove_from_collection [all_inputs] [get_ports clk]]
-set_input_delay -clock clk -min 0.2 [remove_from_collection [all_inputs] [get_ports clk]]
+set_input_delay -clock clk -max 3.0 [get_ports {ena rst_n ui_in[*] uio_in[*]}]
+set_input_delay -clock clk -min 0.2 [get_ports {ena rst_n ui_in[*] uio_in[*]}]
 set_output_delay -clock clk -max 3.0 [all_outputs]
 set_output_delay -clock clk -min 0.2 [all_outputs]
 
