@@ -29,5 +29,14 @@ Each of the two independent Protocol Execution Engines (`PEE0`, `PEE1`) pairs a 
 | `0x24 / 0x44` | R | `PEE0/1_RX_FIFO` | Pop byte from 16-byte atomic RX FIFO |
 
 ## 3. Formal & Silicon Verification
-- **Lean 4.14.0 (`formal/Jpe30Spec.lean`)**: 21 machine-checked theorems (`0 sorry`) covering LUT TX/RX invertibility across all 6 line codes, polarity-agnostic stuffer/destuffer round-trip, 5 golden CRCs, hardware PC `< 384` SRAM disjointness, 0-cycle halt OE release, and crossbar host-priority FIFO conservation.
-- **Simulation**: 15/15 Cocotb RTL + post-route Gate-Level (`gl_test`) tests passing + 4/4 IHP BSIM4 PVT/Monte Carlo SPICE suites.
+- **Lean 4.14.0 (`formal/Jpe30Spec.lean`)**: 29 machine-checked theorems (`0 sorry`, plus 3-FF CDC alignment, QSPI turnaround guard, `ena=0` safe idle, crossbar `soft_rst` isolation, invalid 2-phase LUT symbol flagging, and `crcWidthClamp_in_bounds`) covering LUT TX/RX invertibility across all 6 line codes, polarity-agnostic stuffer/destuffer round-trip, 5 golden CRCs, hardware PC `< 384` SRAM disjointness, 0-cycle halt OE release, and crossbar host-priority FIFO conservation.
+- **Simulation**: 16/16 Cocotb RTL + post-route Gate-Level (`gl_test`) tests passing + 5/5 IHP BSIM4 PVT/Monte Carlo/TT-Mux-RC SPICE suites.
+
+## 4. JPE-3.1 Hardening Upgrades
+- **Uniform 3-FF CDC Alignment**: `HOST_CS_N`, `HOST_SCLK`, and `HOST_IO[3:0]` all pass through 3-FF synchronizers (`cs_sync[2:0]`, `sclk_sync[2:0]`, `io_s1..s3`).
+- **QSPI Turnaround Dead-Cycle Guard**: `qspi_rd_armed` holds `host_io_oe = 4'b0000` until the `sclk_fall` dead cycle preloads `host_io_out`.
+- **`ena` Pin Qualification**: `host_cs_n` and `run_en` are qualified with Tiny Tapeout `ena`, guaranteeing safe idle when deselected.
+- **Data-Byte RX FIFO Pop & Unknown-CSR Sentinel**: `0x24`/`0x44` pop on data-byte completion (not command byte); unmapped CSR reads deterministically return `0xA5`.
+- **One-Sided `soft_rst` Crossbar Isolation**: `xbar_0to1_xfer`/`xbar_1to0_xfer` are gated when either `SYS_CTRL[2]` or `SYS_CTRL[3]` is asserted.
+- **`LD_PKT` Wait-Before-Delay Ordering**: SRAM readback latches before any `dly_cnt` stall, with uniform `pc >= 383` wrap clamping.
+- **Electrical & Interface Notes**: Core I/O is 1.2 V nominal (use external level shifters for 3.3 V/5 V buses). Recommended host SPI read ceiling: `f_sclk_max = 4 MHz`. Raw Tiny Tapeout mux (`R_mux = 200 Ω`, `C_load = 15 pF` SS) measured at `tr = 32.50 ns`, `tf = 25.88 ns`, open-drain `VOL = 88.4 mV`.

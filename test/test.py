@@ -1118,3 +1118,70 @@ async def test_15_jpe30_rx_lut_decode_can_destuff_smbus_and_rev_crossbar(dut):
         "PASS T15 (JPE-3.0 Full-Duplex): CAN RX 5b destuff=0x07, LUT RX 0x87=0xA5 & 0x66=0x3C, "
         "SMBus CRC-8=0x72, Reverse Crossbar PEE1->PEE0=[0x35, 0x01] verified!"
     )
+
+
+@cocotb.test()
+async def test_16_jpe31_hardening_qspi_ena_xbar_and_edge_cases(dut):
+    """T16: JPE-3.1 hardening — ena=0 safe idle, 0x0E/0x0F/0xA5 CSR readback, QSPI turnaround guard, and one-sided soft_rst crossbar isolation."""
+    drv = await reset_dut(dut)
+
+    # Part A: Unknown CSR read returns deterministic 0xA5 sentinel
+    sent = await drv.read_reg(0x7F)
+    assert sent == 0xA5, f"T16A sentinel mismatch: got 0x{sent:02X}, expected 0xA5"
+
+    # Part B: PC readback CSRs 0x0E / 0x0F reset to 0x00
+    pc0 = await drv.read_reg(0x0E)
+    pc1 = await drv.read_reg(0x0F)
+    assert pc0 == 0x00 and pc1 == 0x00, f"T16B reset PC mismatch: pee0={pc0}, pee1={pc1}"
+
+    # Part C: ena=0 safe idle — host SPI ignored & engine run_en gated
+    await drv.write_reg(0x00, 0x00)
+    dut.ena.value = 0
+    await ClockCycles(dut.clk, 6)
+    await drv.write_reg(0x00, 0x03)  # Attempt to start both engines while ena=0
+    await ClockCycles(dut.clk, 10)
+    dut.ena.value = 1
+    await ClockCycles(dut.clk, 6)
+    ctrl_after = await drv.read_reg(0x00)
+    assert ctrl_after == 0x00, f"T16C ena=0 failed to gate host SPI write: SYS_CTRL=0x{ctrl_after:02X}"
+
+    # Part D: QSPI turnaround dead-cycle guard (SYS_CTRL[5]=1)
+    await drv.write_reg(0x00, 0x20)  # Enable QSPI host mode (bit 5)
+    # Drive a 2-nibble QSPI read command for 0x7F (0x7F) and verify IO stays Hi-Z before sclk_fall
+    for nib in ((0x7F >> 4) & 0xF, 0x7F & 0xF):
+        dut.ui_in.value = ((drv.proto_ui & 0x3F) << 2) | (0 << 1) | 0  # CS=0, SCLK=0
+        dut.uio_in.value = ((drv.proto_uio & 0x0F) << 4) | nib
+        await ClockCycles(dut.clk, 6)
+        dut.ui_in.value = ((drv.proto_ui & 0x3F) << 2) | (1 << 1) | 0  # CS=0, SCLK=1
+        await ClockCycles(dut.clk, 6)
+    # Immediately after cmd-byte rising edge, host_io_oe[3:0] must still be 0 (no turnaround contention)
+    oe_pre_fall = int(dut.uio_oe.value) & 0xF
+    assert oe_pre_fall == 0x0, f"T16D QSPI turnaround contention! uio_oe[3:0]=0x{oe_pre_fall:X} before sclk_fall"
+    # Now drop SCLK -> dead-cycle guard arms host_io_oe[3:0] = 0xF
+    dut.ui_in.value = ((drv.proto_ui & 0x3F) << 2) | (0 << 1) | 0
+    await ClockCycles(dut.clk, 6)
+    oe_post_fall = int(dut.uio_oe.value) & 0xF
+    assert oe_post_fall == 0xF, f"T16D QSPI read failed to enable IO OE on sclk_fall: 0x{oe_post_fall:X}"
+    # Release CS_N -> IO returns to Hi-Z
+    dut.ui_in.value = ((drv.proto_ui & 0x3F) << 2) | (0 << 1) | 1
+    await ClockCycles(dut.clk, 6)
+    assert (int(dut.uio_oe.value) & 0xF) == 0x0, "T16D QSPI CS_N release failed to tri-state IO"
+
+    # Part E: One-sided soft_rst crossbar isolation (SYS_CTRL[6]=1 with SYS_CTRL[2]=1)
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_xbar_bridge_src_fw(num_bytes=1))
+    await drv.load_sram(1, jpe_asm.build_xbar_bridge_dst_fw(num_bytes=1))
+    await drv.write_reg(0x20, 0xAB)
+    # Assert PEE0 soft_rst (bit 2) alongside xbar_0to1 (bit 6) and PEE1 run (bit 1)
+    await drv.write_reg(0x00, 0x46)
+    await ClockCycles(dut.clk, 40)
+    status = await drv.read_reg(0x04)
+    # PEE1 RX FIFO empty flag (check via reading PEE1 RX after halting)
+    await drv.write_reg(0x00, 0x00)
+    pee1_rx = await drv.read_reg(0x44)
+    assert pee1_rx == 0x00, f"T16E crossbar leaked stale byte during PEE0 soft_rst: got 0x{pee1_rx:02X}"
+
+    dut._log.info(
+        "PASS T16 (JPE-3.1 Hardening): sentinel=0xA5, PC0/1=0x00, ena=0 safe idle, "
+        "QSPI turnaround Hi-Z guard (0x0->0xF->0x0), & soft_rst crossbar isolation verified!"
+    )

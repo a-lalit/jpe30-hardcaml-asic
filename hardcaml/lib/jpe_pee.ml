@@ -363,18 +363,19 @@ let create scope (i : _ I.t) =
               ]
               [ edge_rise_latched <--. 0
               ; edge_fall_latched <--. 0
-              ; if_ (dly_cnt.value <>:. 0)
-                  [ dly_cnt <-- (dly_cnt.value -:. 1) ]
-                  [ if_ pkt_rd_wait.value
-                      [ osr <-- select i.sram_dout 7 0
-                      ; dptr <-- (dptr.value +:. 1)
-                      ; pkt_rd_wait <--. 0
-                      ; pipe_valid <--. 1
-                      ; pc <-- (pc.value +:. 1)
-                      ]
+              ; if_ pkt_rd_wait.value
+                  [ (* JPE-3.1 (RT-08): latch SRAM data BEFORE any delay stall *)
+                    osr <-- select i.sram_dout 7 0
+                  ; dptr <-- (dptr.value +:. 1)
+                  ; pkt_rd_wait <--. 0
+                  ; pipe_valid <--. 1
+                  ; pc <-- mux2 (pc.value >=:. 383) (zero 9) (pc.value +:. 1)
+                  ]
+                  [ if_ (dly_cnt.value <>:. 0)
+                      [ dly_cnt <-- (dly_cnt.value -:. 1) ]
                       [ if_ (~:(pipe_valid.value))
                           [ pipe_valid <--. 1
-                          ; pc <-- (pc.value +:. 1)
+                          ; pc <-- mux2 (pc.value >=:. 383) (zero 9) (pc.value +:. 1)
                           ]
                       [ if_ (is_wait |: is_fblock)
                           [ pc <-- pc.value ]

@@ -1,5 +1,5 @@
 * JPE-3.0 Differential Output Driver (20 MHz Manchester half-bit, 2 pF load)
-.lib "/tmp/gh_repo_jpe30/spice/ihp130_bsim4_corners.inc" tt
+.lib "ihp130_bsim4_corners.inc" tt
 .temp 27
 
 .subckt inv_x4 in out vdd vss

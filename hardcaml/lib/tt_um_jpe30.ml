@@ -28,7 +28,8 @@ end
 
 module Make (Sram : Jpe_sram.S) = struct
   let create scope (i : _ I.t) =
-    let _unused_ena = i.ena in
+    (* JPE-3.1 (RT-13): qualify host CS_N and engine run_en with Tiny Tapeout ena *)
+    let ena_n = ~:(i.ena) in
 
     (* 2-FF Async-Assert, Sync-Deassert Reset Synchronizer *)
     let rst_spec = Jpe_crc.reg_spec_active_low ~clock:i.clk ~rst_n:i.rst_n () in
@@ -106,7 +107,7 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_host.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; host_cs_n = bit i.ui_in 0
+        ; host_cs_n = bit i.ui_in 0 |: ena_n
         ; host_sclk = bit i.ui_in 1
         ; host_io_in = select i.uio_in 3 0
         ; sys_status
@@ -120,13 +121,14 @@ module Make (Sram : Jpe_sram.S) = struct
     in
 
     let sys_ctrl = host.sys_ctrl in
+    let xbar_rst_free = ~:(bit sys_ctrl 2) &: ~:(bit sys_ctrl 3) in
     let xbar_0to1_xfer =
       bit sys_ctrl 6 &: ~:pee0_rx_empty_w &: ~:pee1_tx_full_w
-      &: ~:(host.pee1_tx_push) &: ~:(host.pee0_rx_pop)
+      &: ~:(host.pee1_tx_push) &: ~:(host.pee0_rx_pop) &: xbar_rst_free
     in
     let xbar_1to0_xfer =
       bit sys_ctrl 7 &: ~:pee1_rx_empty_w &: ~:pee0_tx_full_w
-      &: ~:(host.pee0_tx_push) &: ~:(host.pee1_rx_pop)
+      &: ~:(host.pee0_tx_push) &: ~:(host.pee1_rx_pop) &: xbar_rst_free
     in
     let sram_load_mode = bit sys_ctrl 4 in
 
@@ -252,7 +254,7 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_pee.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; run_en = bit sys_ctrl 0 &: ~:sram_load_mode
+        ; run_en = i.ena &: bit sys_ctrl 0 &: ~:sram_load_mode
         ; soft_rst = bit sys_ctrl 2
         ; cfg_reg = host.pee0_cfg
         ; clkdiv_inc = host.pee0_clkdiv
@@ -278,7 +280,7 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_pee.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; run_en = bit sys_ctrl 1 &: ~:sram_load_mode
+        ; run_en = i.ena &: bit sys_ctrl 1 &: ~:sram_load_mode
         ; soft_rst = bit sys_ctrl 3
         ; cfg_reg = host.pee1_cfg
         ; clkdiv_inc = host.pee1_clkdiv

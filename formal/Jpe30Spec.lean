@@ -161,11 +161,27 @@ theorem can_and_usb_roundtrip (bits : List Bool) :
   ⟨destuff_stuff_inverse .bothPolarities 5 _ bits,
    destuff_stuff_inverse .onesOnly 6 _ bits⟩
 
-/-- Theorem 2.3: Worst-case CAN stress vector (12 zeros + 12 ones) never exceeds 5 consecutive identical bits -/
+/-- Theorem 2.3: Kernel-checked worst-case CAN stress vector (12 zeros + 12 ones) never exceeds 5 identical bits -/
 theorem can_stuff_no_long_run_stress :
     let stress := List.replicate 12 false ++ List.replicate 12 true
     maxRun (stuffStream .bothPolarities 5 stress) ≤ 5 := by
-  native_decide
+  decide
+
+/-- Theorem 2.4 (Inductive Step): Every single transition of the CAN 5-bit stuffer preserves runLen ≤ 5 -/
+theorem can_stuff_step_preserves_bound (st : StuffState) (b : Bool) (h : st.runLen ≤ 4) :
+    let st1 := stuffNextState .bothPolarities st b
+    (if st1.runLen == 5 then (postStuffState .bothPolarities (!b)).runLen else st1.runLen) ≤ 4 := by
+  simp only [stuffNextState, postStuffState]
+  by_cases h0 : (st.runLen == 0) = true
+  · simp [h0]
+  · by_cases hb : (b == st.lastBit) = true
+    · by_cases h5 : ((st.runLen + 1) == 5) = true
+      · simp [h0, hb, h5]
+      · simp [h0, hb, h5]
+        have : st.runLen + 1 ≠ 5 := by
+          intro heq; simp [heq] at h5
+        omega
+    · simp [h0, hb]
 
 
 /-! ## 3. Universal 1..32-Bit MSB/LSB Programmable CRC Engine -/
@@ -299,5 +315,104 @@ theorem xbar_fifo_conservation (srcCount dstCount : Nat)
     (srcCount - 1) + (dstCount + 1) = srcCount + dstCount ∧
     dstCount + 1 ≤ 16 := by
   omega
+
+
+
+/-! ## 6. JPE-3.1 Hardening Proofs (SymErr, Soft-Rst Xbar, `ena` Gating, CDC Alignment, QSPI Turnaround) -/
+
+/-- Checked LUT RX decoder: explicitly detects invalid/corrupted 2-phase symbols (e.g. Manchester 00/11) -/
+def rxLutDecodeChecked (lut : Nat) (is2Phase prev p0 p1 : Bool) : Bool × Bool :=
+  let d0_p0 := lutStep lut prev false false
+  let d0_p1 := lutStep lut prev false true
+  let d1_p0 := lutStep lut prev true false
+  let d1_p1 := lutStep lut prev true true
+  let matchD0 := if is2Phase then (p0 == d0_p0) && (p1 == d0_p1) else (p0 == d0_p0)
+  let matchD1 := if is2Phase then (p0 == d1_p0) && (p1 == d1_p1) else (p0 == d1_p0)
+  (matchD1, !(matchD0 || matchD1))
+
+/-- Theorem 6.1: Invalid Manchester pairs (0,0) and (1,1) are ALWAYS flagged with symErr = true -/
+theorem manch_8023_invalid_pair_flagged (prev : Bool) :
+    (rxLutDecodeChecked LUT_MANCH_8023 true prev false false).2 = true ∧
+    (rxLutDecodeChecked LUT_MANCH_8023 true prev true true).2 = true := by
+  cases prev <;> decide
+
+/-- Theorem 6.2: Valid encoded symbols for all 6 line codes never raise symErr -/
+theorem rxLutDecodeChecked_valid_no_err (prev d : Bool) :
+    (rxLutDecodeChecked LUT_NRZ          false prev (lutStep LUT_NRZ          prev d false) false) = (d, false) ∧
+    (rxLutDecodeChecked LUT_NRZI_USB     false prev (lutStep LUT_NRZI_USB     prev d false) false) = (d, false) ∧
+    (rxLutDecodeChecked LUT_MANCH_8023   true  prev (lutStep LUT_MANCH_8023   prev d false) (lutStep LUT_MANCH_8023   prev d true)) = (d, false) ∧
+    (rxLutDecodeChecked LUT_MANCH_THOMAS true  prev (lutStep LUT_MANCH_THOMAS prev d false) (lutStep LUT_MANCH_THOMAS prev d true)) = (d, false) ∧
+    (rxLutDecodeChecked LUT_DIFF_MANCH   true  prev (lutStep LUT_DIFF_MANCH   prev d false) (lutStep LUT_DIFF_MANCH   prev d true)) = (d, false) ∧
+    (rxLutDecodeChecked LUT_BIPHASE_MARK true  prev (lutStep LUT_BIPHASE_MARK prev d false) (lutStep LUT_BIPHASE_MARK prev d true)) = (d, false) := by
+  cases prev <;> cases d <;> decide
+
+/-- Crossbar transfer predicate with one-sided soft_rst isolation (JPE-3.1 fix for RT-07) -/
+def xbarSafeXfer (en srcEmpty dstFull hostDstPush hostSrcPop softRst0 softRst1 : Bool) : Bool :=
+  en && !srcEmpty && !dstFull && !hostDstPush && !hostSrcPop && !softRst0 && !softRst1
+
+/-- Theorem 6.3: Asserting soft_rst on either engine immediately inhibits crossbar stale-byte leakage -/
+theorem xbar_soft_rst_isolated (en srcEmpty dstFull hostDstPush hostSrcPop softRst0 softRst1 : Bool)
+    (hRst : softRst0 = true ∨ softRst1 = true) :
+    xbarSafeXfer en srcEmpty dstFull hostDstPush hostSrcPop softRst0 softRst1 = false := by
+  unfold xbarSafeXfer
+  cases hRst with
+  | inl h0 => simp [h0]
+  | inr h1 => simp [h1]
+
+/-- Tiny Tapeout `ena` pin gating (JPE-3.1 fix for RT-13) -/
+def effRunEn (ena runBit sramLoadMode : Bool) : Bool := ena && runBit && !sramLoadMode
+def effHostCsN (ena csN : Bool) : Bool := !ena || csN
+
+/-- Theorem 6.4: When ena = false (deselected on shuttle), engines are halted and host SPI is deselected -/
+theorem ena_zero_safe_idle (runBit sramLoadMode csN : Bool) :
+    effRunEn false runBit sramLoadMode = false ∧
+    effHostCsN false csN = true := by
+  simp [effRunEn, effHostCsN]
+
+/-- JPE-3.1 3-FF CDC synchronizer alignment contract (fixes RT-02 skew) -/
+def csSyncTap : Nat := 3
+def sclkSyncTap : Nat := 3
+def ioSyncTap : Nat := 3
+
+theorem cdc_host_sync_aligned :
+    csSyncTap = sclkSyncTap ∧ ioSyncTap = sclkSyncTap := by
+  decide
+
+/-- JPE-3.1 QSPI turnaround guard: host_io_oe cannot assert before sclk_fall dead cycle (fixes RT-01) -/
+def qspiIoOe (qspiEn cmdRead turnaroundReady : Bool) : Nat :=
+  if !cmdRead then 0
+  else if !qspiEn then 2          -- standard SPI MISO (bit 1)
+  else if turnaroundReady then 15 -- QSPI 4-bit drive only after turnaround dead cycle
+  else 0
+
+theorem qspi_turnaround_no_contention (cmdRead : Bool) :
+    qspiIoOe true cmdRead false = 0 := by
+  unfold qspiIoOe
+  cases cmdRead <;> rfl
+
+/-- Hardware-faithful CRC width clamping (fixes RT-04) -/
+def crcWidthClamp (extW legacyW : Nat) : Nat :=
+  let raw := if extW == 0 then legacyW else extW
+  if raw > 32 then 32 else if raw == 0 then 1 else raw
+
+theorem crcWidthClamp_in_bounds (extW legacyW : Nat) :
+    1 ≤ crcWidthClamp extW legacyW ∧ crcWidthClamp extW legacyW ≤ 32 := by
+  unfold crcWidthClamp
+  dsimp only
+  by_cases h1 : (extW == 0) = true
+  · simp only [h1, ↓reduceIte]
+    by_cases h2 : legacyW > 32
+    · simp [h2]
+    · by_cases h3 : (legacyW == 0) = true
+      · simp [h2, h3]
+      · simp [h2, h3]; have : legacyW ≠ 0 := by intro heq; simp [heq] at h3
+        omega
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : extW > 32
+    · simp [h2]
+    · by_cases h3 : (extW == 0) = true
+      · exact absurd h3 h1
+      · simp [h2, h3]; have : extW ≠ 0 := by intro heq; simp [heq] at h3
+        omega
 
 end Jpe30

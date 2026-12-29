@@ -57,7 +57,7 @@ end
 let create _scope (i : _ I.t) =
   let spec0 = Jpe_crc.reg_spec_active_low ~clock:i.clk ~rst_n:i.rst_n () in
   let spec_cs =
-    Jpe_crc.reg_spec_active_low ~clock:i.clk ~rst_n:i.rst_n ~reset_to:(ones 2) ()
+    Jpe_crc.reg_spec_active_low ~clock:i.clk ~rst_n:i.rst_n ~reset_to:(ones 3) ()
   in
   let spec_clkdiv =
     Jpe_crc.reg_spec_active_low
@@ -81,10 +81,14 @@ let create _scope (i : _ I.t) =
       ()
   in
 
-  let cs_sync = Always.Variable.reg ~width:2 spec_cs in
+  (* JPE-3.1 (RT-02): Uniform 3-FF CDC synchronizer alignment across CS_N, SCLK, and IO *)
+  let cs_sync = Always.Variable.reg ~width:3 spec_cs in
   let sclk_sync = Always.Variable.reg ~width:3 spec0 in
   let io_s1 = Always.Variable.reg ~width:4 spec0 in
   let io_s2 = Always.Variable.reg ~width:4 spec0 in
+  let io_s3 = Always.Variable.reg ~width:4 spec0 in
+  (* JPE-3.1 (RT-01): QSPI turnaround dead-cycle guard before driving host_io_oe = 4'b1111 *)
+  let qspi_rd_armed = Always.Variable.reg ~width:1 spec0 in
 
   let host_io_out = Always.Variable.reg ~width:4 spec0 in
   let host_io_oe = Always.Variable.reg ~width:4 spec0 in
@@ -131,7 +135,7 @@ let create _scope (i : _ I.t) =
   let sram_hi_byte = Always.Variable.reg ~width:1 spec0 in
   let sram_lo_buf = Always.Variable.reg ~width:8 spec0 in
 
-  let cs_active = ~:(bit cs_sync.value 1) in
+  let cs_active = ~:(bit cs_sync.value 2) in
   let sclk_rise = select sclk_sync.value 2 1 ==: of_string "2'b01" in
   let sclk_fall = select sclk_sync.value 2 1 ==: of_string "2'b10" in
   let qspi_en = bit sys_ctrl.value 5 in
@@ -139,8 +143,8 @@ let create _scope (i : _ I.t) =
   let next_shift_in =
     mux2
       qspi_en
-      (select shift_in.value 3 0 @: io_s2.value)
-      (select shift_in.value 6 0 @: bit io_s2.value 0)
+      (select shift_in.value 3 0 @: io_s3.value)
+      (select shift_in.value 6 0 @: bit io_s3.value 0)
   in
   let byte_done = mux2 qspi_en (bit_cnt.value ==:. 1) (bit_cnt.value ==:. 7) in
 
@@ -202,15 +206,17 @@ let create _scope (i : _ I.t) =
       ; pee1_tx_push <--. 0
       ; pee1_rx_pop <--. 0
       ; (* Input synchronizers *)
-        cs_sync <-- (bit cs_sync.value 0 @: i.host_cs_n)
+        cs_sync <-- (select cs_sync.value 1 0 @: i.host_cs_n)
       ; sclk_sync <-- (select sclk_sync.value 1 0 @: i.host_sclk)
       ; io_s1 <-- i.host_io_in
       ; io_s2 <-- io_s1.value
+      ; io_s3 <-- io_s2.value
       ; if_ (~:cs_active)
           [ bit_cnt <--. 0
           ; got_cmd <--. 0
           ; sram_hi_byte <--. 0
           ; host_io_oe <--. 0
+          ; qspi_rd_armed <--. 0
           ]
           [ when_ sclk_rise
               [ shift_in <-- next_shift_in
@@ -222,11 +228,18 @@ let create _scope (i : _ I.t) =
                       ; reg_addr <-- cmd_addr
                       ; if_ (~:(bit next_shift_in 7))
                           [ shift_out <-- cmd_rd_mux
-                          ; when_ (cmd_addr ==:. 0x24) [ pee0_rx_pop <--. 1 ]
-                          ; when_ (cmd_addr ==:. 0x44) [ pee1_rx_pop <--. 1 ]
-                          ; host_io_oe <-- mux2 qspi_en (of_string "4'b1111") (of_string "4'b0010")
+                          ; if_ qspi_en
+                              [ (* JPE-3.1 (RT-01): hold IO Hi-Z until sclk_fall dead cycle preloads host_io_out *)
+                                host_io_oe <--. 0
+                              ; qspi_rd_armed <--. 1
+                              ]
+                              [ host_io_oe <-- of_string "4'b0010"
+                              ; qspi_rd_armed <--. 0
+                              ]
                           ]
-                          [ host_io_oe <--. 0 ]
+                          [ host_io_oe <--. 0
+                          ; qspi_rd_armed <--. 0
+                          ]
                       ]
                       [ if_ cmd_wr.value
                           [ switch reg_addr.value
@@ -295,7 +308,11 @@ let create _scope (i : _ I.t) =
                                   ]
                               ]
                           ]
-                          [ shift_out <-- rd_mux ]
+                          [ (* JPE-3.1 (RT-04): pop RX FIFO on data-byte completion, not command byte *)
+                            when_ (reg_addr.value ==:. 0x24) [ pee0_rx_pop <--. 1 ]
+                          ; when_ (reg_addr.value ==:. 0x44) [ pee1_rx_pop <--. 1 ]
+                          ; shift_out <-- rd_mux
+                          ]
                       ]
                   ]
                   [ bit_cnt <-- (bit_cnt.value +:. 1) ]
@@ -304,6 +321,10 @@ let create _scope (i : _ I.t) =
               [ if_ qspi_en
                   [ host_io_out <-- select shift_out.value 7 4
                   ; shift_out <-- (select shift_out.value 3 0 @: zero 4)
+                  ; when_ qspi_rd_armed.value
+                      [ host_io_oe <-- of_string "4'b1111"
+                      ; qspi_rd_armed <--. 0
+                      ]
                   ]
                   [ host_io_out <-- concat_msb [ zero 2; bit shift_out.value 7; gnd ]
                   ; shift_out <-- (select shift_out.value 6 0 @: gnd)

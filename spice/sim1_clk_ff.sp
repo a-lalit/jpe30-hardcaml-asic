@@ -1,5 +1,5 @@
 * JPE-3.0 Clock-Tree PVT (ff 1.32V -40C)
-.lib "/tmp/gh_repo_jpe30/spice/ihp130_bsim4_corners.inc" ff
+.lib "ihp130_bsim4_corners.inc" ff
 .temp -40
 
 .subckt inv_x4 in out vdd vss

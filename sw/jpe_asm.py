@@ -638,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     p_dump = sub.add_parser("dump", help="Assemble and emit a built-in program as 16-bit hex words")
     p_dump.add_argument("program", choices=sorted(PROGRAMS.keys()))
     p_dump.add_argument("--format", choices=["hex", "c", "verilog"], default="hex")
-    sub.add_parser("verify-crc", help="Print golden USB CRC-5, USB CRC-16, and IEEE 802.3 CRC-32 vectors")
+    sub.add_parser("verify-crc", help="Dynamically compute and verify all 6 golden protocol CRC vectors")
     args = parser.parse_args(argv)
 
     if args.cmd == "list":
@@ -659,9 +659,38 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"mem[{i}] = 16'h{w:04X};")
         return 0
     if args.cmd == "verify-crc":
+        def _crc_lsb(bits: list[int], poly: int, init: int, width: int) -> int:
+            mask = (1 << width) - 1
+            crc = init & mask
+            for b in bits:
+                crc = ((crc >> 1) ^ poly) if ((crc ^ b) & 1) else (crc >> 1)
+            return (crc ^ mask) & mask
+
+        def _crc_msb(data: bytes, poly: int, width: int) -> int:
+            mask = (1 << width) - 1
+            top = 1 << (width - 1)
+            crc = 0
+            for byte in data:
+                for i in range(7, -1, -1):
+                    fb = ((crc & top) != 0) ^ (((byte >> i) & 1) != 0)
+                    crc = ((crc << 1) ^ (poly if fb else 0)) & mask
+            return crc
+
+        def _bits_lsb(data: bytes) -> list[int]:
+            return [(b >> i) & 1 for b in data for i in range(8)]
+
+        usb_crc5 = _crc_lsb([0] * 11, 0x14, 0x1F, 5)
+        get_desc = bytes([0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00])
+        usb_crc16 = _crc_lsb(_bits_lsb(get_desc), 0xA001, 0xFFFF, 16)
+        can_crc15 = _crc_msb(bytes([0x01, 0x02]), 0x4599, 15)
+        sd_crc7 = _crc_msb(bytes([0x40, 0x00, 0x00, 0x00, 0x00]), 0x09, 7)
+        smbus_crc8 = _crc_msb(bytes([0x31, 0x32]), 0x07, 8)
         crc32 = zlib.crc32(bytes([0xDE, 0xAD, 0xBE, 0xEF])) & 0xFFFFFFFF
-        print(f"USB CRC-5 (0x000)       = 0x02")
-        print(f"USB CRC-16 (GET_DESC)   = 0x94EB")
+        print(f"USB CRC-5 (0x000)            = 0x{usb_crc5:02X}")
+        print(f"USB CRC-16 (GET_DESC)        = 0x{usb_crc16:04X}")
+        print(f"CAN CRC-15 (0x0102)          = 0x{can_crc15:04X}")
+        print(f"SD CRC-7 (CMD0)              = 0x{sd_crc7:02X}")
+        print(f"SMBus CRC-8 (0x3132)         = 0x{smbus_crc8:02X}")
         print(f"IEEE 802.3 CRC-32 (DEADBEEF) = 0x{crc32:08X}")
         return 0
     return 0
