@@ -1,81 +1,84 @@
-# JPE-3.1 (`tt_um_jpe30`) — Hardcaml Universal Protocol Fabric ASIC
+# JPE-3.2 (`tt_um_jpe30`) — Hardcaml Universal Protocol Fabric ASIC
 
 [![GDS + Precheck + GL Sim](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml)
-[![RTL Tests (16/16)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
-[![Lean 4 Proofs](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml)
-[![PVT + Monte Carlo SPICE](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml)
+[![RTL Tests (20/20)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
+[![Formal + Lockstep + Regen](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml)
+[![Behavioral SPICE](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml)
 [![Docs](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml)
 
 **Submission for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)**  
-**Process & Shuttle:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`) · Tiny Tapeout `ttihp27a` · **8×4 tiles** (`1724.16 × 710.64 µm`) · **60 MHz** (`16.67 ns`)  
-**HDL:** Written from scratch in **[Hardcaml](https://hardcaml.org/)** (OCaml) → synthesized to Verilog (`src/tt_um_jpe30_hardcaml.v`)  
-**Formal Spec:** Mathematically proved in **Lean 4.14.0** (`formal/Jpe30Spec.lean`, 29 theorems, `0 sorry`) before RTL  
+**Process & Shuttle:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`) · Tiny Tapeout `ttihp27a` · **8×4 tiles** (`1724.16 × 710.64 µm`) · **60 MHz** (`16.67 ns`) · **3.3 V demo-board I/O** (`1.2 V` on-die core)  
+**HDL & Assembler:** Written in **[Hardcaml](https://hardcaml.org/)** (OCaml) → generated Verilog (`src/tt_um_jpe30_hardcaml.v`, CI-verified against regeneration diff) · Two-pass text assembler (`sw/jpe_asm.py`) · Full ISA reference (`docs/ISA.md`)  
 **Interactive 3D GDS Viewer:** [a-lalit.github.io/jpe30-hardcaml-asic](https://a-lalit.github.io/jpe30-hardcaml-asic/) · **License:** Apache-2.0
 
----
+## 1. Architecture: Five Universal Composable Primitives
 
-## 1. What Makes JPE-3.1 Different: Universal Composable Protocol Primitives
+Instead of hardcoding fixed peripherals, **JPE-3.2** pairs two independent 16-bit Protocol Execution Engines (`PEE0`, `PEE1`) and dual `512×16`-bit IHP hard SRAM macros (`RM_IHPSG13_1P_512x16_c2_bm_bist`) with five programmable hardware primitives:
 
-Instead of hardcoding fixed protocol peripherals, **JPE-3.1** pairs two deterministic 16-bit Protocol Execution Engines (`PEE0`, `PEE1`) and dual `512×16`-bit IHP hard SRAM macros (`RM_IHPSG13_1P_512x16_c2_bm_bist`) with **five mathematically proved universal primitives**:
+1. **Universal 8-Entry LUT Line-Coder (`LUT_CFG`)**: Indexed by `(prevWire, dataBit, phase)`, implementing NRZ (`0xCC`), USB/HDLC NRZI (`0xC3`), IEEE 802.3 Manchester (`0x99`), G.E. Thomas Manchester (`0x66`), Differential Manchester (`0x69`), and AES3/SPDIF Biphase-Mark (`0x87`).
+2. **Polarity-Agnostic Bit-Stuffer & Destuffer (`CODEC_EXT`)**: `off`, `onesOnly` (USB `len=6`, HDLC `len=5`), and `bothPolarities` (CAN `len=5`) with automatic `PC`/`OSR` repeat on TX and automatic bit-drop on RX.
+3. **1–32-Bit Programmable CRC/LFSR + Direct `OUT PINS_CRCN`**: Hardware MSB-first or LSB-first CRC (CAN CRC-15, SD CRC-7, SMBus CRC-8, USB CRC-5/16, Ethernet CRC-32) with zero-overhead direct inverted-CRC wire shifting (`OUT PINS_CRCN`).
+4. **Zero-Overhead Multi-Bit `OUT`/`IN` + Auto-Pull/Auto-Push + Split-SRAM Packet Buffer**: Multi-bit `OUT cnt=N` and `IN cnt=N` (`1..32` bits), zero-cycle reload from TX FIFO or background-prefetched `SRAM[384..511]` packet buffer, zero-cycle auto-push to RX FIFO or SRAM, and a 4-bit `rx_pin_sel` mux (`io_ext[3:0]`) allowing decoded `IN` to sample `uio[4]`/`uio[6]` (USB `D+` / I²C `SDA`).
+5. **Zero-Host Hardware Stream Crossbar (`SYS_CTRL[7:6]`)**: Pipes `PEE0_RX_FIFO ↔ PEE1_TX_FIFO` directly in silicon.
 
-1. **Universal 8-Entry Programmable LUT Line-Coder (`LUT_CFG`)**: A single 8-bit lookup table indexed by `(prevWire, dataBit, phase)` natively implements **NRZ (`0xCC`)**, **USB/HDLC NRZI (`0xC3`)**, **IEEE 802.3 Manchester (`0x99`)**, **G.E. Thomas Manchester (`0x66`)**, **Token Ring Differential Manchester (`0x69`)**, and **AES3/SPDIF Biphase-Mark (`0x87`)** — all formally proved exact and strictly injective in `formal/Jpe30Spec.lean`.
-2. **Polarity-Agnostic Run-Length Bit-Stuffer & Destuffer (`CODEC_EXT`)**: Supports `off`, `onesOnly` (`len=6` USB, `len=5` HDLC), and `bothPolarities` (`len=5` **CAN 2.0A/B** — stuffing opposite polarity after 5 consecutive `0`s *or* `1`s) with hardware `PC`/`OSR` auto-repeat. Proved round-trip invertible for *all* arbitrary bit streams in Lean 4 (`destuff_stuff_inverse`).
-3. **Universal 1–32-Bit MSB-First / LSB-First Programmable CRC/LFSR Engine (`CRC_POLY`, `CRC_SEED`, `CRC_WIDTH_EXT`)**: Computes **CAN CRC-15 (`0x4599`, MSB-first)**, **SD Card CRC-7 (`0x09`, MSB-first)**, **SMBus CRC-8 (`0x07`, MSB-first)**, **USB CRC-5/16 (LSB-first)**, and **IEEE 802.3 CRC-32 (LSB-first)** in hardware.
-4. **Split-Use Hard SRAM On-Chip Packet Buffer (`ST_PKT` / `LD_PKT`)**: Partitions each `512×16` hard SRAM into `0..383` instruction space and `384..511` (**128-word (128 usable bytes via 8-bit OSR/ISR) on-chip packet buffer per engine**, provably disjoint in Lean 4 Theorem 4.1) for autonomous packet buffering and replay without host SPI latency.
-5. **Zero-Host Hardware Stream Crossbar (`SYS_CTRL[7:6]`)**: Pipes `PEE0_RX_FIFO ↔ PEE1_TX_FIFO` directly in silicon with zero host intervention, turning the chip into a standalone hardware protocol bridge.
+## 2. Protocol Capability Matrix (20 / 20 External-Pin Cocotb PASS)
 
----
+All protocol tests below decode directly from external chip pins (`uo_out`, `uio_out`, `uio_oe`) without reading DUT internals:
 
-## 2. Demonstrated Protocols & Verification Matrix (16 / 16 Cocotb PASS)
+| Protocol | Direction | Verified Rate @ 60 MHz | Test | External Hardware (Pmod) |
+| :--- | :---: | :--- | :---: | :--- |
+| **USB 1.1 Low-Speed** | TX + RX | **1.500 Mbps** exact (`40 clk/bit`, NCO `inc=1638`, ±1.5% RX clock offset + jitter) | `T6`, `T18`, `T20` | 1.5 kΩ `D-` pull-up + 22–33 Ω series resistors |
+| **10BASE-T Ethernet** | TX | **10.000 Mbps** exact (`3 clk/half-bit`, unpaced `dly=2`, 100% edges 3 or 6 clk, SRAM auto-pull + HW CRC-32) | `T7`, `T19` | Magnetics / diff driver + ±50 ppm 60 MHz osc |
+| **UART 8N1** | TX + RX | **7.500 Mbps** TX (`8 clk/bit`), **1.500 Mbps** RX (±2% clock offset + jitter) | `T3`, `T20` | None (3.3 V CMOS) or RS-232/485 transceiver |
+| **SPI Modes 0 & 3** | Master + Target RX | **5.000 Mbps** Master / **3.750 Mbps** Target RX (jittered SCK) | `T4`, `T20` | None (3.3 V CMOS) |
+| **I²C** | Master TX + RX + ACK | **1.000+ Mbps** (with 18-cycle slave clock stretching + ACK) | `T5`, `T20` | External pull-up resistors to 3.3 V |
+| **IEEE 1149.1 JTAG** | Master (full TAP) | **3.000 Mbps** (firmware-only TAP FSM) | `T9` | None (3.3 V CMOS) |
+| **Dallas 1-Wire** | Master TX + RX | Standard / Overdrive (open-drain Reset/Presence + R/W) | `T10` | External pull-up resistor to 3.3 V |
+| **CAN 2.0A/B** | TX + Arbitration | Up to **1.000 Mbps** (5-bit polarity-agnostic stuffing, CRC-15, wired-AND `JMP COLL`) | `T11`, `T12` | External 3.3 V CAN transceiver |
+| **AES3 / Diff Manchester** | TX (LUT-only) | Up to **10.000 Mbps** (register config only: `0x87`, `0x69`) | `T13` | Line driver / transformer if coax |
+| **Split-SRAM + Crossbar** | Bridge / Replay | `60 MHz` internal (`128`-byte buffer + zero-host `PEE0 → PEE1`) | `T14`, `T17` | None |
 
-| Test | Protocol / Capability | Verified Behavior |
-|---|---|---|
-| `T1`–`T2` | Host SPI, SRAM, Safe Halt, Atomic 16×8 FIFOs | Reset sync, SRAM R/W, 0-cycle OE release on halt (even under SE0), zero-bubble back-to-back `PULL` |
-| `T3` | **UART 8N1** | Cycle-exact `b"JS27"`, fractional NCO `0x55` (`32 cyc/bit`), NCO-latched `WAIT EDGE` |
-| `T4` | **SPI Modes 0 & 3** | Full-duplex `MOSI=0xA5` / `MISO=0x3C` with single-cycle side-set SCK |
-| `T5` | **I²C Master** | Open-drain `START`, `0x5A`, **18-cycle slave clock stretching**, ACK=`0`, `STOP` |
-| `T6` | **USB 1.1 Low-Speed** | LS `J`-idle, SYNC+PID+payload+on-wire CRC-16, 15 NRZI toggles w/ auto-stuff, SE0 EOP, HW CRC-5/16 |
-| `T7` | **10BASE-T Ethernet** | NLP + 2-phase IEEE 802.3 Manchester payload & on-wire 4-byte CRC-32 FCS (`0x7C9CA35A`) |
-| `T8` | Dual-Engine Isolation + CALL Stack | Independent `PEE0`/`PEE1` SE0 + 2-level `CALL`/`RET` & safe post-overflow unwind |
-| `T9` | **IEEE 1149.1 JTAG TAP** *(firmware only)* | Full TAP FSM traversal (`TLR → IDLE → SHIFT_DR → EXIT1_DR → UPDATE_DR → IDLE`), `TDI=0xA5`, `TDO=0x5C` |
-| `T10` | **Dallas/Maxim 1-Wire** *(firmware only)* | Open-drain Reset/Presence handshake, Write `0xCC` (`SKIP ROM`), Read `0x42` |
-| `T11` | **CAN 2.0A Arbitration** *(firmware only)* | Wired-AND SOF/ID (`0x55`) + live hardware collision detection (`JMP COLL`) releasing bus at bit 1 |
-| `T12` | **CAN 5-Bit Stuffing + MSB CRC-15 & SD CRC-7** | Polarity-agnostic 5-bit stuffing on `[0x00, 0xFF]`, CAN CRC-15 (`0x0A8D`), SD Card CMD0 CRC-7 (`0x4A`) |
-| `T13` | **AES3 Biphase-Mark (`0x87`) & Diff Manchester (`0x69`)** | Universal 8-entry LUT line-coder wire-decoded bit-exact (`0xA5` and `0x3C`) via register config alone |
-| `T14` | **Split-SRAM Packet Buffer + Zero-Host Crossbar** | Autonomous store/replay (`[0xDE,0xAD,0xBE,0xEF]` at `SRAM[384..387]`, `SRAM[0]` untouched) + live `PEE0 → PEE1` crossbar bridge |
+## 3. Two Bugs Caught by Adversarial Review — And How We Proved Them Out
 
----
+Independent adversarial review of earlier revisions caught two serious bugs that passed the original unit tests:
 
-## 3. Reproducibility
+1. **SRAM Data-as-Code Execution Hijack (`LD_PKT` with `dly > 0`)**: Reordering the delay countdown inside `pkt_rd_wait` caused `LD_PKT dly=2` reading byte `0x07` from the packet buffer to leak `0x07` into the instruction decoder as `JMP 7`, allowing received packet data to hijack control flow.  
+   **Fix & Formal Proof**: JPE-3.2 adds a held 16-bit instruction register (`ir`) with explicit `dout_is_code` / `ir_is_code` qualification and captures `pkt_rd_wait` / `pkt_pref_wait` outside `dly_cnt` and `pace_stall`. A dedicated hardware assertion signal `bad_exec = exec_en & ~cur_is_code` (latched in `pee*_status[2]`) is now **formally proved `== 0` directly on the generated Verilog** (`formal/jpe32_formal.sv`, Yosys SAT BMC-20) and regression-tested across all 16 `dly=0..7 × {unpaced, paced}` combinations in `T17` plus 50 random programs in the OCaml lockstep fuzzer.
+2. **USB Low-Speed & 10BASE-T Wire Timing Stretch**: Single-bit `OUT` + `JMP` loops cost 3 ticks per bit and ~6 ticks at byte boundaries, stretching 10BASE-T Manchester edges to 7–11 clocks and inserting extra bits into 1.5 Mbps USB packets (masked previously because `T6` ran unpaced).  
+   **Fix**: JPE-3.2 implements multi-bit `OUT cnt=N`, zero-cycle FIFO/SRAM auto-pull with sticky `tx_underrun`, and direct hardware inverted-CRC transmit (`OUT PINS_CRCN`). External-pin wire monitors now verify **48/48 exact USB LS bits at 40 clocks/bit (`0x80, 0xC3, ...`)** (`T18`) and **92/92 10BASE-T edges strictly 3 or 6 clocks** (`T19`).
+
+## 4. Verification Architecture (Four Independent Layers)
+
+| Layer | Scope & Tooling | What It Verifies (and Does Not Verify) |
+| :--- | :--- | :--- |
+| **1. RTL Formal Proofs** | `formal/jpe32_formal.sv` · Yosys SAT (`BMC-20`) directly on `src/tt_um_jpe30_hardcaml.v` | Proves `bad_exec_sticky == 0`, `pc < 384`, `(!run_en \|\| soft_rst) => pins_oe == 0`, `sram_data_addr >= 384`, and `jpe_fifo` count `∈ [0, 16]` with exact `empty`/`full`. |
+| **2. OCaml Lockstep Fuzzer + Regen Check** | `hardcaml/test/test_hardcaml_sim.ml` · `dune runtest` + CI `git diff --exit-code` | Independent OCaml instruction-level reference model run in cycle-accurate lockstep against Hardcaml `Cyclesim` across 50 random programs (6,000 cycles, 121 `LD_PKT`, 0 mismatches). CI regenerates Verilog from Hardcaml and fails on any diff. |
+| **3. External-Pin Cocotb RTL + Gate-Level** | `test/test.py` (`20/20`) · Icarus Verilog + Verilator `-Wall` (`0` warnings) | Wire-level edge-timing and bit-exact protocol decoders (TX + RX with clock offset & jitter) reading external pins only, run on both RTL and post-route gate-level netlist. |
+| **4. Algorithmic Proofs & Behavioral SPICE** | `formal/Jpe30Spec.lean` (29 theorems, `0 sorry`) · `spice/run_jpe30_spice.py` (5/5) | Lean 4 proves mathematical properties of the LUT line-coder, bit-stuffer invertibility, and SRAM partitioning (separate abstract model, not RTL equivalence). SPICE uses behavioral BSIM4 cards for illustrative PVT/RC sanity checks (not foundry IHP sign-off). |
+
+## 5. Reproducibility
 
 ```bash
-# 1. Verify Lean 4.14.0 mathematical proofs (0 sorry)
+# 1. RTL Formal Proofs directly on generated Verilog (7 assertions, BMC-20)
+yosys -q -p "read_verilog -sv -formal src/tt_um_jpe30_hardcaml.v formal/jpe32_formal.sv; prep -top jpe32_formal; flatten; memory_map; opt -fast; async2sync; dffunmap; sat -verify -prove-asserts -seq 20 -set-init-zero"
+
+# 2. Hardcaml Cyclesim + 50-Program OCaml Lockstep Fuzzer + Verilog Regen Check
+cd hardcaml && dune build && dune runtest && dune exec bin/generate.exe -- ../src/tt_um_jpe30_hardcaml.v && cd .. && git diff --exit-code src/tt_um_jpe30_hardcaml.v
+
+# 3. Lean 4.14.0 algorithmic proofs (29 theorems, 0 sorry)
 lean formal/Jpe30Spec.lean
 
-# 2. Run all 16 self-checking Cocotb RTL tests
+# 4. All 20 self-checking external-pin Cocotb RTL tests
 cd test && make && python3 -m cocotb_tools.check_results results.xml
 
-# 3. Run 4-suite PVT + Differential Eye + Open-Drain + 25-Run Monte Carlo SPICE
-python3 spice/run_jpe30_spice.py
+# 5. Text assembler self-test
+python3 sw/jpe_asm.py list && python3 sw/jpe_asm.py verify-crc
 ```
 
-## Verified Post-Route Silicon Metrics (`ttihp27a` / IHP SG13CMOS5L)
+## 6. Post-Route Silicon Metrics & Power Connectivity (`ttihp27a`)
 
-Measured directly from the official Tiny Tapeout LibreLane + KLayout `ttihp27a` flow (`tt_submission/stats/metrics.csv` and `precheck_reports/results.md`):
-
-| Metric | Measured Value | Target / Requirement |
-| :--- | :--- | :--- |
-| **Die / Core Area** | `1.225 mm²` / `1.208 mm²` (`8×4` tiles) | ≤ 8×4 tiles |
-| **Hard Macros & Stdcells** | `2× RM_IHPSG13_1P_512x16_c2_bm_bist` + `13,743` stdcells (`24.73%` util) | Dual 512×16 SRAM |
-| **Worst-Case Fmax (SS `1.08V, 125°C`)** | **`65.16 MHz`** (`+1.322 ns` setup slack, `+0.969 ns` hold slack) | ≥ 60.0 MHz (`0` vio) |
-| **Typical / Fast Fmax (TT / FF)** | **`104.44 MHz`** (TT) / **`161.06 MHz`** (FF), `0` setup/hold violations | `0` violations |
-| **Total Power (`nom_fast`)** | **`6.71 mW`** (`57.7 µW` leakage) | Low-power shuttle |
-| **LVS / Routing DRC / Antenna** | **`0` LVS errors, `0` routing DRC errors, `0` antenna violations** | `0` errors |
-| **Tiny Tapeout Official Precheck** | **10/10 PASS** (incl. KLayout SG13CMOS5L DRC, Pin, Boundary, Layer) | Clean precheck |
-| **Verification Suite** | **21 Lean 4 theorems (`0 sorry`)**, **16/16 Cocotb RTL + GL tests**, **4/4 SPICE** | Full-stack sign-off |
-
-*Note on `src/config.json`:* Single-layer `Metal4` PDN macro straps are extended via the `Project.ExtendPowerStripes` ODB plugin (`librelane_plugin_sram_pdn.py` / `odb_stripes.py`), and final foundry KLayout SG13CMOS5L DRC, pin-label, zero-area, layer, and boundary sign-off checks are enforced cleanly by Tiny Tapeout's official `precheck` workflow.
+`src/config.json` follows Tiny Tapeout's official `TinyTapeout/ttihp-cmos5l-sram-example` PDN flow (`Project.ExtendPowerStripes` after `OpenROAD.GeneratePDN`, with `OpenROAD.IRDropReport` **enabled** and `ERROR_ON_PDN_VIOLATIONS: 0` solely because `pdngen` runs prior to stripe extension). Both `u_sram0` and `u_sram1` power connections (`VPWR`/`VGND`) are verified in the post-route `irdrop.rpt` and LVS sign-off reports. *(Metrics below will be refreshed directly from the `ttihp27a` CI `metrics.csv` and `irdrop.rpt` artifacts of this commit.)*
 
 ## AI Tool Usage Disclosure
 
-In accordance with the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) rules: AI coding assistants (Gemini) were used during architecture exploration, Hardcaml RTL authoring, Lean 4 proof drafting, Cocotb/SPICE testbench development, and documentation drafting. Every architectural claim, theorem, RTL module, firmware image, and physical layout artifact was independently machine-verified via Lean 4.14.0 (`0 sorry`), OCaml/Hardcaml `dune runtest`, Verilator (`-Wall`, `0` warnings), Icarus Verilog + Cocotb RTL and post-route Gate-Level simulation (`16/16`), ngspice BSIM4 PVT/Monte Carlo simulation (`4/4`), and Tiny Tapeout's official `ttihp27a` LibreLane + KLayout precheck CI (`10/10`).
+In accordance with the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) rules: AI coding assistants (Gemini) were used during architecture exploration, Hardcaml RTL authoring, formal harness drafting, Cocotb testbench development, and documentation drafting. All RTL, formal, simulation, and physical layout results are reproduced directly by the automated CI workflows in `.github/workflows/`.

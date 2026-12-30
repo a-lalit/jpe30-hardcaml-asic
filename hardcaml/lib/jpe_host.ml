@@ -11,6 +11,8 @@ module I = struct
     ; sys_status : 'a [@bits 8]
     ; pee0_pc : 'a [@bits 9]
     ; pee1_pc : 'a [@bits 9]
+    ; pee0_status : 'a [@bits 8]
+    ; pee1_status : 'a [@bits 8]
     ; sram0_rdata : 'a [@bits 16]
     ; sram1_rdata : 'a [@bits 16]
     ; pee0_rx_dout : 'a [@bits 8]
@@ -35,6 +37,7 @@ module O = struct
     ; pee0_lut_cfg : 'a [@bits 8]
     ; pee0_codec_ext : 'a [@bits 8]
     ; pee0_crc_width_ext : 'a [@bits 8]
+    ; pee0_io_ext : 'a [@bits 8]
     ; pee0_crc_poly : 'a [@bits 32]
     ; pee0_crc_seed : 'a [@bits 32]
     ; pee0_tx_din : 'a [@bits 8]
@@ -45,6 +48,7 @@ module O = struct
     ; pee1_lut_cfg : 'a [@bits 8]
     ; pee1_codec_ext : 'a [@bits 8]
     ; pee1_crc_width_ext : 'a [@bits 8]
+    ; pee1_io_ext : 'a [@bits 8]
     ; pee1_crc_poly : 'a [@bits 32]
     ; pee1_crc_seed : 'a [@bits 32]
     ; pee1_tx_din : 'a [@bits 8]
@@ -108,6 +112,7 @@ let create _scope (i : _ I.t) =
   let pee0_lut_cfg = Always.Variable.reg ~width:8 spec0 in
   let pee0_codec_ext = Always.Variable.reg ~width:8 spec0 in
   let pee0_crc_width_ext = Always.Variable.reg ~width:8 spec0 in
+  let pee0_io_ext = Always.Variable.reg ~width:8 spec0 in
   let pee0_crc_poly = Always.Variable.reg ~width:32 spec_poly in
   let pee0_crc_seed = Always.Variable.reg ~width:32 spec_seed in
   let pee0_tx_din = Always.Variable.reg ~width:8 spec0 in
@@ -119,6 +124,7 @@ let create _scope (i : _ I.t) =
   let pee1_lut_cfg = Always.Variable.reg ~width:8 spec0 in
   let pee1_codec_ext = Always.Variable.reg ~width:8 spec0 in
   let pee1_crc_width_ext = Always.Variable.reg ~width:8 spec0 in
+  let pee1_io_ext = Always.Variable.reg ~width:8 spec0 in
   let pee1_crc_poly = Always.Variable.reg ~width:32 spec_poly in
   let pee1_crc_seed = Always.Variable.reg ~width:32 spec_seed in
   let pee1_tx_din = Always.Variable.reg ~width:8 spec0 in
@@ -155,6 +161,8 @@ let create _scope (i : _ I.t) =
         [ switch addr
             [ of_int ~width:7 0x00, [ w <-- sys_ctrl.value ]
             ; of_int ~width:7 0x04, [ w <-- i.sys_status ]
+            ; of_int ~width:7 0x06, [ w <-- i.pee0_status ]
+            ; of_int ~width:7 0x07, [ w <-- i.pee1_status ]
             ; of_int ~width:7 0x0A, [ w <-- select sram_rd_latch.value 7 0 ]
             ; of_int ~width:7 0x0B, [ w <-- select sram_rd_latch.value 15 8 ]
             ; of_int ~width:7 0x0E, [ w <-- select i.pee0_pc 7 0 ]
@@ -273,6 +281,7 @@ let create _scope (i : _ I.t) =
                               ; of_int ~width:7 0x12, [ pee0_lut_cfg <-- next_shift_in ]
                               ; of_int ~width:7 0x13, [ pee0_codec_ext <-- next_shift_in ]
                               ; of_int ~width:7 0x16, [ pee0_crc_width_ext <-- next_shift_in ]
+                              ; of_int ~width:7 0x17, [ pee0_io_ext <-- next_shift_in ]
                               ; of_int ~width:7 0x14, [ set_byte16 pee0_clkdiv ~hi:false next_shift_in ]
                               ; of_int ~width:7 0x15, [ set_byte16 pee0_clkdiv ~hi:true next_shift_in ]
                               ; of_int ~width:7 0x18, [ set_byte32 pee0_crc_poly ~idx:0 next_shift_in ]
@@ -292,6 +301,7 @@ let create _scope (i : _ I.t) =
                               ; of_int ~width:7 0x32, [ pee1_lut_cfg <-- next_shift_in ]
                               ; of_int ~width:7 0x33, [ pee1_codec_ext <-- next_shift_in ]
                               ; of_int ~width:7 0x36, [ pee1_crc_width_ext <-- next_shift_in ]
+                              ; of_int ~width:7 0x37, [ pee1_io_ext <-- next_shift_in ]
                               ; of_int ~width:7 0x34, [ set_byte16 pee1_clkdiv ~hi:false next_shift_in ]
                               ; of_int ~width:7 0x35, [ set_byte16 pee1_clkdiv ~hi:true next_shift_in ]
                               ; of_int ~width:7 0x38, [ set_byte32 pee1_crc_poly ~idx:0 next_shift_in ]
@@ -347,6 +357,7 @@ let create _scope (i : _ I.t) =
   ; pee0_lut_cfg = pee0_lut_cfg.value
   ; pee0_codec_ext = pee0_codec_ext.value
   ; pee0_crc_width_ext = pee0_crc_width_ext.value
+  ; pee0_io_ext = pee0_io_ext.value
   ; pee0_crc_poly = pee0_crc_poly.value
   ; pee0_crc_seed = pee0_crc_seed.value
   ; pee0_tx_din = pee0_tx_din.value
@@ -357,6 +368,7 @@ let create _scope (i : _ I.t) =
   ; pee1_lut_cfg = pee1_lut_cfg.value
   ; pee1_codec_ext = pee1_codec_ext.value
   ; pee1_crc_width_ext = pee1_crc_width_ext.value
+  ; pee1_io_ext = pee1_io_ext.value
   ; pee1_crc_poly = pee1_crc_poly.value
   ; pee1_crc_seed = pee1_crc_seed.value
   ; pee1_tx_din = pee1_tx_din.value

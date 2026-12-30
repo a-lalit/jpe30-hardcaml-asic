@@ -94,6 +94,20 @@ class JpeHostDriver:
         self._drive_pins(cs_n=1, sclk=0, mosi=0)
         await ClockCycles(self.dut.clk, 8)
 
+    async def load_sram_at(self, engine: int, start_addr: int, words: list[int]):
+        await self.write_reg(0x00, 0x10)  # sram_load_mode=1
+        await self.write_reg(0x08, start_addr & 0xFF)
+        await self.write_reg(0x09, ((engine & 1) << 1) | ((start_addr >> 8) & 1))
+        self._drive_pins(cs_n=0, sclk=0, mosi=0)
+        await ClockCycles(self.dut.clk, 6)
+        await self.spi_byte(0x80 | 0x0C)
+        for w in words:
+            await self.spi_byte(w & 0xFF)
+            await self.spi_byte((w >> 8) & 0xFF)
+        self._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(self.dut.clk, 8)
+        await self.write_reg(0x00, 0x00)
+
     async def read_sram_word(self, engine_idx: int, addr: int) -> int:
         await self.write_reg(0x00, 0x10)
         await self.write_reg(0x08, addr & 0xFF)
@@ -1185,3 +1199,310 @@ async def test_16_jpe31_hardening_qspi_ena_xbar_and_edge_cases(dut):
         "PASS T16 (JPE-3.1 Hardening): sentinel=0xA5, PC0/1=0x00, ena=0 safe idle, "
         "QSPI turnaround Hi-Z guard (0x0->0xF->0x0), & soft_rst crossbar isolation verified!"
     )
+
+
+@cocotb.test()
+async def test_17_ld_pkt_exhaustive_delays_and_hijack_proof(dut):
+    """T17: Exhaustive LD_PKT regression across dly=0..7, paced & unpaced, including hijack byte 0x07 (JMP 7)."""
+    for nco in (False, True):
+        for dly in range(8):
+            byte_val = 0x07 if (dly in (0, 2, 5, 7)) else (0x5A ^ dly)
+            drv = await reset_dut(dut)
+            fw = [
+                jpe_asm.enc_fifo("PULL", block=1),
+                jpe_asm.enc_alu("ISR", "MOV", "OSR"),
+                jpe_asm.enc_st_pkt(),
+                jpe_asm.enc_cfg("DPTR_SET", 0),
+                jpe_asm.enc_ld_pkt(dly=dly),
+                jpe_asm.enc_alu("ISR", "MOV", "OSR"),
+                jpe_asm.enc_fifo("PUSH", block=0),
+                jpe_asm.enc_set("IRQ", 1),
+                jpe_asm.enc_jmp(8),
+            ]
+            await drv.load_sram(0, fw + [jpe_asm.enc_jmp(9)] * 16)
+            if nco:
+                await drv.write_reg(0x14, 0x00)
+                await drv.write_reg(0x15, 0x40)  # 4 clk/tick
+                await drv.write_reg(0x11, 0x20)  # nco_pace_en=1
+            await drv.write_reg(0x20, byte_val)
+            await drv.write_reg(0x00, 0x01)
+            await ClockCycles(dut.clk, 250 if nco else 80)
+            irq = int(dut.uo_out.value) & 1
+            got = await drv.read_reg(0x24)
+            st0 = await drv.read_reg(0x06)
+            assert irq == 1, f"T17 FAIL (nco={int(nco)} dly={dly} byte=0x{byte_val:02X}): irq=0"
+            assert got == byte_val, f"T17 FAIL (nco={int(nco)} dly={dly}): got 0x{got:02X}, expected 0x{byte_val:02X}"
+            assert (st0 & 0x04) == 0, f"T17 FAIL: bad_exec_sticky set! status=0x{st0:02X}"
+    dut._log.info("PASS T17: LD_PKT exhaustive 16/16 matrix (dly=0..7 x paced/unpaced, 0x07 hijack immune, bad_exec_sticky=0)!")
+
+
+@cocotb.test()
+async def test_18_usb_ls_1p5mbps_exact_wire_timing_and_decode(dut):
+    """T18: Independent external-pin 1.5 Mbps USB Low-Speed TX monitor (40 clk/bit, NCO inc=1638, exact 48b + PID 0xC3)."""
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_usb_ls_1p5m_tx_fw(payload_bytes=2))
+    # cfg_reg: shift_r=1 (0x04), stuff_en=1 (0x10) -> 0x14;
+    #          usb_diff=1 (0x02), crc_width=01 (0x08), nco_pace_en=1 (0x20), autopull_en=1 (0x40) -> 0x6A
+    await drv.write_reg(0x10, 0x14)
+    await drv.write_reg(0x11, 0x6A)
+    for r_, v in [(0x18, 0x01), (0x19, 0xA0), (0x1A, 0x00), (0x1B, 0x00),
+                  (0x1C, 0xFF), (0x1D, 0xFF), (0x1E, 0x00), (0x1F, 0x00)]:
+        await drv.write_reg(r_, v)
+    inc = 1638  # 65536 / 1638 = 40.0098 clk/bit = 1.500 Mbps @ 60 MHz
+    await drv.write_reg(0x14, inc & 0xFF)
+    await drv.write_reg(0x15, (inc >> 8) & 0xFF)
+    for b in [0x80, 0xC3, 0x00, 0x00]:
+        await drv.write_reg(0x20, b)
+
+    samples = []
+    async def capture_dp_dm():
+        for _ in range(3000):
+            await RisingEdge(dut.clk)
+            v = int(dut.uio_out.value)
+            samples.append(((v >> 4) & 1, (v >> 5) & 1))
+
+    mon = cocotb.start_soon(capture_dp_dm())
+    await drv.write_reg(0x00, 0x01)
+    await mon
+
+    # Find first J (0,1) -> K (1,0) edge (start of SYNC)
+    first = next(i for i in range(1, len(samples)) if samples[i] == (1, 0) and samples[i - 1] == (0, 1))
+    # Verify EVERY edge interval before SE0 is an exact multiple of 40 clocks!
+    edge_intervals = []
+    last_edge = first
+    se0_start = None
+    for i in range(first + 1, len(samples)):
+        if samples[i] == (0, 0):
+            edge_intervals.append(i - last_edge)
+            se0_start = i
+            break
+        if samples[i] != samples[i - 1]:
+            edge_intervals.append(i - last_edge)
+            last_edge = i
+    assert se0_start is not None, "T18 FAIL: No USB SE0 EOP detected!"
+    bad_iv = [iv for iv in edge_intervals if iv % 40 != 0]
+    assert not bad_iv, f"T18 FAIL: Non-40-clk USB edge intervals: {bad_iv} in {edge_intervals}"
+
+    # Verify SE0 duration = 2 bit-times = 80 clocks
+    se0_end = next(i for i in range(se0_start, len(samples)) if samples[i] != (0, 0))
+    se0_len = se0_end - se0_start
+    assert se0_len == 80, f"T18 FAIL: SE0 duration = {se0_len} clk, expected 80 clk (2 bit-times)"
+
+    # Independent 1.5 Mbps (40 clk/bit) mid-bit NRZI + unstuff decoder
+    prev = 0
+    bits = []
+    t = first + 20
+    while t < se0_start:
+        bits.append(int(samples[t][0] == prev))
+        prev = samples[t][0]
+        t += 40
+    out = []
+    ones = 0
+    for b in bits:
+        if ones == 6:
+            assert b == 0, "T18 FAIL: Expected stuffed 0 after six 1s"
+            ones = 0
+            continue
+        ones = ones + 1 if b else 0
+        out.append(b)
+    decoded = [sum(out[i + k] << k for k in range(8)) for i in range(0, len(out) - 7, 8)]
+    st0 = await drv.read_reg(0x06)
+    assert len(out) == 48, f"T18 FAIL: Decoded {len(out)} bits, expected 48"
+    assert decoded == [0x80, 0xC3, 0x00, 0x00, 0xFE, 0x4F], f"T18 FAIL: Decoded {list(map(hex, decoded))}"
+    assert (st0 & 0x01) == 0, f"T18 FAIL: Unexpected tx_underrun! status=0x{st0:02X}"
+    dut._log.info(f"PASS T18 (USB LS 1.5 Mbps): {len(out)} bits, bytes={[hex(x) for x in decoded]}, SE0={se0_len} clk, all {len(edge_intervals)} edges exact multiples of 40 clk!")
+
+
+@cocotb.test()
+async def test_19_10baset_exact_3_6_clk_sram_autopull(dut):
+    """T19: Independent external-pin 10BASE-T Ethernet monitor (unpaced dly=2, SRAM autopull, 100% edges strictly 3 or 6 clk)."""
+    drv = await reset_dut(dut)
+    payload = [0xDE, 0xAD, 0xBE, 0xEF]
+    await drv.load_sram(0, jpe_asm.build_10baset_exact_tx_fw(num_bytes=len(payload)))
+    await drv.load_sram_at(0, 384, payload)
+    # cfg_reg: shift_r=1 (0x04), cod_mode=1 (0x08) -> 0x0C; autopull_en=1 (0x40), autopull_src=1 (0x80) -> 0xC0
+    await drv.write_reg(0x10, 0x0C)
+    await drv.write_reg(0x11, 0xC0)
+
+    wire = []
+    async def capture_tx():
+        for _ in range(700):
+            await RisingEdge(dut.clk)
+            wire.append((int(dut.uo_out.value) >> 1) & 1)
+
+    mon = cocotb.start_soon(capture_tx())
+    await drv.write_reg(0x00, 0x01)
+    await mon
+
+    # Skip NLP pulse (6 clk HIGH) + idle LOW (3 clk) -> find Manchester frame start
+    nlp_start = next(i for i in range(1, len(wire)) if wire[i] == 1 and wire[i - 1] == 0)
+    nlp_end = next(i for i in range(nlp_start, len(wire)) if wire[i] == 0)
+    assert nlp_end - nlp_start == 6, f"T19 FAIL: NLP width = {nlp_end - nlp_start}, expected 6 clk"
+    frame_start = nlp_end + 3  # 3 clk idle LOW before bit 0 Phase 0
+
+    # Sample all 128 half-bits (64 bits = 4 payload + 4 FCS) at center of each 3-clk half-bit
+    half_bits = [wire[frame_start + h * 3 + 1] for h in range(128)]
+    # Check EVERY edge interval inside the 384-clock frame window is strictly 3 or 6 clocks!
+    frame_seg = wire[frame_start : frame_start + 384]
+    edges = [i for i in range(1, len(frame_seg)) if frame_seg[i] != frame_seg[i - 1]]
+    intervals = [edges[k] - edges[k - 1] for k in range(1, len(edges))]
+    illegal = [iv for iv in intervals if iv not in (3, 6)]
+    assert not illegal, f"T19 FAIL: Illegal 10BASE-T edge intervals {illegal} in {intervals}"
+
+    # Independent IEEE 802.3 Manchester decode (0 -> H->L, 1 -> L->H)
+    bits = []
+    for b in range(64):
+        p0, p1 = half_bits[2 * b], half_bits[2 * b + 1]
+        assert p0 != p1, f"T19 FAIL: Invalid Manchester pair at bit {b}: ({p0}, {p1})"
+        bits.append(1 if (p0 == 0 and p1 == 1) else 0)
+    decoded = [sum(bits[i + k] << k for k in range(8)) for i in range(0, 64, 8)]
+    fcs = decoded[4] | (decoded[5] << 8) | (decoded[6] << 16) | (decoded[7] << 24)
+    st0 = await drv.read_reg(0x06)
+    assert decoded[:4] == payload, f"T19 FAIL: Payload mismatch {list(map(hex, decoded[:4]))}"
+    assert fcs == 0x7C9CA35A, f"T19 FAIL: FCS mismatch 0x{fcs:08X} != 0x7C9CA35A"
+    assert (st0 & 0x01) == 0, f"T19 FAIL: Unexpected tx_underrun! status=0x{st0:02X}"
+    dut._log.info(f"PASS T19 (10BASE-T Exact): {len(intervals)}/{len(intervals)} edges strictly 3 or 6 clk, payload={[hex(x) for x in decoded[:4]]}, FCS=0x{fcs:08X}!")
+
+
+@cocotb.test()
+async def test_20_receive_suite_with_clock_offset_and_jitter(dut):
+    """T20: Ready-made RX suite (UART RX, I2C Read, SPI Target RX, USB LS RX) with +/- clock offset and edge jitter."""
+    # --- Part A: UART RX at nominal (40 clk/bit = 1.5 Mbps), +2% offset (41 clk/bit), -2% offset (39 clk/bit) + jitter ---
+    for label, bp, jitter in [("nom_40", 40, [0]*10), ("slow_+2pct", 41, [0,1,-1,1,0,-1,1,0,0,0]), ("fast_-2pct", 39, [0,-1,1,-1,0,1,-1,0,0,0])]:
+        drv = await reset_dut(dut)
+        await drv.load_sram(0, jpe_asm.build_uart_rx_fw())
+        # shift_r=1 (0x04), nco_pace_en=1 (0x20), autopush_en=1 (0x40 in crc_width_ext)
+        await drv.write_reg(0x10, 0x04)
+        await drv.write_reg(0x11, 0x20)
+        await drv.write_reg(0x16, 0x40)
+        inc = 1638  # 40 clk/bit
+        await drv.write_reg(0x14, inc & 0xFF)
+        await drv.write_reg(0x15, (inc >> 8) & 0xFF)
+        drv.proto_ui = 1  # UART idle HIGH on ui[2]
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await drv.write_reg(0x00, 0x01)
+        await ClockCycles(dut.clk, 60)
+
+        tx_byte = 0xA5
+        frame = [0] + [(tx_byte >> i) & 1 for i in range(8)] + [1]
+        for idx, bit_val in enumerate(frame):
+            drv.proto_ui = bit_val
+            drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+            await ClockCycles(dut.clk, bp + jitter[idx])
+        await ClockCycles(dut.clk, 80)
+        got = await drv.read_reg(0x24)
+        assert got == tx_byte, f"T20A UART RX ({label}) FAIL: got 0x{got:02X}, expected 0x{tx_byte:02X}"
+
+    # --- Part B: I2C Byte Read (rx_pin_sel=6 -> uio[4] SDA, autopush_en=1, ACK=0 on 9th clock) ---
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_i2c_rx_fw())
+    await drv.write_reg(0x10, 0x00)  # MSB-first
+    await drv.write_reg(0x11, 0x00)
+    await drv.write_reg(0x16, 0x40)  # autopush_en=1
+    await drv.write_reg(0x17, 0x06)  # rx_pin_sel=6 -> uio[4] (SDA)
+    drv.proto_uio = 0x01  # SDA=1, SCL=0
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await drv.write_reg(0x00, 0x01)
+    await ClockCycles(dut.clk, 12)
+    i2c_byte = 0xA5
+    for b_idx in range(7, -1, -1):
+        sda = (i2c_byte >> b_idx) & 1
+        drv.proto_uio = (0 << 1) | sda  # SCL=0
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(dut.clk, 8)
+        drv.proto_uio = (1 << 1) | sda  # SCL=1
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(dut.clk, 10)
+    # 9th clock: release SDA, check DUT pulls ACK=0 (uio_oe[4]==1)
+    drv.proto_uio = 0x01  # SCL=0, SDA=1
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await ClockCycles(dut.clk, 12)
+    ack_oe = (int(dut.uio_oe.value) >> 4) & 1
+    assert ack_oe == 1, f"T20B I2C RX FAIL: DUT did not assert ACK (uio_oe[4]={ack_oe})"
+    drv.proto_uio = 0x03  # SCL=1
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await ClockCycles(dut.clk, 10)
+    drv.proto_uio = 0x01  # SCL=0
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await ClockCycles(dut.clk, 20)
+    got_i2c = await drv.read_reg(0x24)
+    assert got_i2c == i2c_byte, f"T20B I2C RX FAIL: got 0x{got_i2c:02X}, expected 0x{i2c_byte:02X}"
+
+    # --- Part C: SPI Mode 0 Target RX (2 bytes [0x5A, 0xC3] with SCK jitter, zero inter-byte stalls) ---
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_spi_target_rx_fw())
+    await drv.write_reg(0x10, 0x00)  # MSB-first
+    await drv.write_reg(0x16, 0x40)  # autopush_en=1
+    await drv.write_reg(0x17, 0x00)  # rx_pin_sel=0 -> ui[2] (MOSI)
+    drv.proto_ui = 0
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await drv.write_reg(0x00, 0x01)
+    await ClockCycles(dut.clk, 10)
+    spi_stream = [0x5A, 0xC3]
+    for byte_idx, val in enumerate(spi_stream):
+        for b_idx in range(7, -1, -1):
+            mosi = (val >> b_idx) & 1
+            drv.proto_ui = (0 << 1) | mosi  # SCK=0
+            drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+            await ClockCycles(dut.clk, 7 + ((byte_idx + b_idx) % 3))  # jittered SCK low
+            drv.proto_ui = (1 << 1) | mosi  # SCK=1
+            drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+            await ClockCycles(dut.clk, 7 + (b_idx % 2))  # jittered SCK high
+    await ClockCycles(dut.clk, 20)
+    got_spi = [await drv.read_reg(0x24), await drv.read_reg(0x24)]
+    assert got_spi == spi_stream, f"T20C SPI Target RX FAIL: got {[hex(x) for x in got_spi]}"
+
+    # --- Part D: USB Low-Speed RX at 1.5 Mbps (rx_pin_sel=6 -> uio[4] D+, DPLL resync, +/-1.5% clock offset + jitter) ---
+    # Encode [0x80, 0xC3, 0x00, 0x00, 0xFE, 0x4F] with LSB-first NRZI + 6-ones bit-stuffing
+    usb_bytes = [0x80, 0xC3, 0x00, 0x00, 0xFE, 0x4F]
+    raw_bits = [(b >> i) & 1 for b in usb_bytes for i in range(8)]
+    stuffed = []
+    ones = 0
+    for b in raw_bits:
+        stuffed.append(b)
+        if b:
+            ones += 1
+            if ones == 6:
+                stuffed.append(0)
+                ones = 0
+        else:
+            ones = 0
+    nrzi_dp = []
+    dp = 0  # LS J idle: D+=0, D-=1
+    for b in stuffed:
+        dp = dp if b == 1 else (1 - dp)
+        nrzi_dp.append(dp)
+
+    for label, bp, j_amp in [("nom_40", 40, 0), ("+1.5pct_jit", 41, 2), ("-1.5pct_jit", 39, 2)]:
+        drv = await reset_dut(dut)
+        await drv.load_sram(0, jpe_asm.build_usb_ls_rx_fw(total_bytes=6))
+        # cfg_reg: shift_r=1 (0x04), stuff_en=1 (0x10), dpll_res=1 (0x20) -> 0x34; nco_pace_en=1 (0x20)
+        await drv.write_reg(0x10, 0x34)
+        await drv.write_reg(0x11, 0x20)
+        await drv.write_reg(0x16, 0x40)  # autopush_en=1
+        await drv.write_reg(0x17, 0x06)  # rx_pin_sel=6 -> uio[4] (D+)
+        inc = 1638
+        await drv.write_reg(0x14, inc & 0xFF)
+        await drv.write_reg(0x15, (inc >> 8) & 0xFF)
+        drv.proto_uio = 0x02  # LS J idle: D+=0 (bit 0), D-=1 (bit 1)
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await drv.write_reg(0x00, 0x01)
+        await ClockCycles(dut.clk, 200)
+
+        for idx, d in enumerate(nrzi_dp):
+            drv.proto_uio = ((1 - d) << 1) | d
+            drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+            jit = (j_amp if (idx % 2 == 0) else -j_amp) if j_amp else 0
+            await ClockCycles(dut.clk, bp + jit)
+        # SE0 EOP (2 bit-times = 80 clk), then LS J idle
+        drv.proto_uio = 0x00
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(dut.clk, 80)
+        drv.proto_uio = 0x02
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(dut.clk, 120)
+
+        got_usb = [await drv.read_reg(0x24) for _ in range(6)]
+        assert got_usb == usb_bytes, f"T20D USB LS RX ({label}) FAIL: got {[hex(x) for x in got_usb]}, expected {[hex(x) for x in usb_bytes]}"
+
+    dut._log.info("PASS T20 (Receive Suite): UART RX (+/-2% + jitter @ 1.5 Mbps), I2C RX + ACK, SPI Target RX (jittered), & USB LS RX (+/-1.5% + jitter @ 1.5 Mbps) verified!")
