@@ -1,7 +1,7 @@
 # JPE-3.2 (`tt_um_jpe30`) — Hardcaml Universal Protocol Fabric ASIC
 
 [![GDS + Precheck + GL Sim](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/gds.yaml)
-[![RTL Tests (20/20)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
+[![RTL Tests (21/21)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/test.yaml)
 [![Formal + Lockstep + Regen](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/formal.yaml)
 [![Behavioral SPICE](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/spice.yaml)
 [![Docs](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml/badge.svg)](https://github.com/a-lalit/jpe30-hardcaml-asic/actions/workflows/docs.yaml)
@@ -27,7 +27,7 @@ All protocol tests below decode directly from external chip pins (`uo_out`, `uio
 
 | Protocol | Direction | Verified Rate @ 60 MHz | Test | External Hardware (Pmod) |
 | :--- | :---: | :--- | :---: | :--- |
-| **USB 1.1 Low-Speed** | TX + RX | **1.500 Mbps** exact (`40 clk/bit`, NCO `inc=1638`, ±1.5% RX clock offset + jitter) | `T6`, `T18`, `T20` | 1.5 kΩ `D-` pull-up + 22–33 Ω series resistors |
+| **USB 1.1 Low-Speed** | TX + RX | **1.500 Mbps** exact (`40 clk/bit`, NCO `inc=1638`, ±1.5% RX clock offset + jitter) | `T6`, `T18`, `T20`, `T21` | 1.5 kΩ `D-` pull-up + 22–33 Ω series resistors |
 | **10BASE-T Ethernet** | TX | **10.000 Mbps** exact (`3 clk/half-bit`, unpaced `dly=2`, 100% edges 3 or 6 clk, SRAM auto-pull + HW CRC-32) | `T7`, `T19` | Magnetics / diff driver + ±50 ppm 60 MHz osc |
 | **UART 8N1** | TX + RX | **7.500 Mbps** TX (`8 clk/bit`), **1.500 Mbps** RX (±2% clock offset + jitter) | `T3`, `T20` | None (3.3 V CMOS) or RS-232/485 transceiver |
 | **SPI Modes 0 & 3** | Master + Target RX | **5.000 Mbps** Master / **3.750 Mbps** Target RX (jittered SCK) | `T4`, `T20` | None (3.3 V CMOS) |
@@ -53,7 +53,7 @@ Independent adversarial review of earlier revisions caught two serious bugs that
 | :--- | :--- | :--- |
 | **1. RTL Formal Proofs** | `formal/jpe32_formal.sv` · Yosys SAT (`BMC-20`) directly on `src/tt_um_jpe30_hardcaml.v` | Proves `bad_exec_sticky == 0`, `pc < 384`, `(!run_en \|\| soft_rst) => pins_oe == 0`, `sram_data_addr >= 384`, and `jpe_fifo` count `∈ [0, 16]` with exact `empty`/`full`. |
 | **2. OCaml Lockstep Fuzzer + Regen Check** | `hardcaml/test/test_hardcaml_sim.ml` · `dune runtest` + CI `git diff --exit-code` | Independent OCaml instruction-level reference model run in cycle-accurate lockstep against Hardcaml `Cyclesim` across 50 random programs (6,000 cycles, 121 `LD_PKT`, 0 mismatches). CI regenerates Verilog from Hardcaml and fails on any diff. |
-| **3. External-Pin Cocotb RTL + Gate-Level** | `test/test.py` (`20/20`) · Icarus Verilog + Verilator `-Wall` (`0` warnings) | Wire-level edge-timing and bit-exact protocol decoders (TX + RX with clock offset & jitter) reading external pins only, run on both RTL and post-route gate-level netlist. |
+| **3. External-Pin Cocotb RTL + Gate-Level** | `test/test.py` (`21/21`) · Icarus Verilog + Verilator `-Wall` (`0` warnings) | Wire-level edge-timing and bit-exact protocol decoders (TX + RX with clock offset & jitter) reading external pins only, run on both RTL and post-route gate-level netlist. |
 | **4. Algorithmic Proofs & Behavioral SPICE** | `formal/Jpe30Spec.lean` (29 theorems, `0 sorry`) · `spice/run_jpe30_spice.py` (5/5) | Lean 4 proves mathematical properties of the LUT line-coder, bit-stuffer invertibility, and SRAM partitioning (separate abstract model, not RTL equivalence). SPICE uses behavioral BSIM4 cards for illustrative PVT/RC sanity checks (not foundry IHP sign-off). |
 
 ## 5. Reproducibility
@@ -79,18 +79,18 @@ python3 sw/jpe_asm.py list && python3 sw/jpe_asm.py verify-crc
 
 `src/config.json` follows Tiny Tapeout's official `TinyTapeout/ttihp-cmos5l-sram-example` PDN flow (`Project.ExtendPowerStripes` after `OpenROAD.GeneratePDN`, with `ERROR_ON_PDN_VIOLATIONS: 0` solely because `pdngen` runs prior to stripe extension). Post-route power connectivity is verified by `Project.VerifyPowerConnectivity` (`odb_verify_pdn.py`), which substitutes `OpenROAD.IRDropReport` (Dec-2026 OpenROAD aborts with a false-positive `PSM-0043` where `VPWR` crosses the `RM_IHPSG13_1P_512x16_c2_bm_bist.lef` `Metal4 OBS` gap at `y=149.915..156.035 µm`; no Metal4 exists in that gap in the GDS, as confirmed by KLayout DRC).
 
-Measured directly from the passing `ttihp27a` LibreLane / KLayout / Netgen / gate-level CI build (commit `48db21f`):
+Measured directly from the passing `ttihp27a` LibreLane / KLayout / Netgen / gate-level CI build (commit `c0a3bbe`):
 
 | Metric | Verified Post-Route Result |
 | :--- | :--- |
 | **Target Clock / Tile Area** | **60 MHz** (`16.67 ns`) · **8×4 tiles** (`1724.16 × 710.64 µm`) · Core `1,208,172.67 µm²` |
-| **Active Silicon Area (excl. fill)** | `303,928.56 µm²` (**25.2%** of core) · **14,526** non-fill instances (`2` SRAM macros, `1,417` sequential, `7,961` combinational, `2,353` buffers, `2,071` timing-repair buffers, `336` clock buffers, `365` inverters, `21` antenna diodes) · `95,490` vias |
-| **Post-Route $F_{\max}$ (`nom_slow_1p08V_125C`)** | **69.48 MHz** (**0 setup**, **0 hold** violations) |
-| **Post-Route $F_{\max}$ (`nom_typ_1p20V_25C`)** | **111.85 MHz** (**0 setup**, **0 hold** violations) |
-| **Post-Route $F_{\max}$ (`nom_fast_1p32V_m40C`)** | **173.27 MHz** (**0 setup**, **0 hold** violations) |
+| **Active Silicon Area (excl. fill)** | `301,645.6 µm²` (**25.0%** of core) · **14,716** non-fill instances (`2` SRAM macros, `1,417` sequential, `8,155` combinational, `2,378` buffers, `2,050` timing-repair buffers, `334` clock buffers, `1` clock inverter, `358` inverters, `21` antenna diodes) · `96,574` vias |
+| **Post-Route $F_{\max}$ (`nom_slow_1p08V_125C`)** | **65.98 MHz** (`+1.513 ns` setup / `+0.590 ns` hold slack; **0** violations) |
+| **Post-Route $F_{\max}$ (`nom_typ_1p20V_25C`)** | **97.87 MHz** (`+6.452 ns` setup / `+0.276 ns` hold slack; **0** violations) |
+| **Post-Route $F_{\max}$ (`nom_fast_1p32V_m40C`)** | **110.63 MHz** (`+7.631 ns` setup / `+0.097 ns` hold slack; **0** violations) |
 | **SRAM Power Connectivity (`odb_verify_pdn.py`)** | **PASS** — `u_sram0` & `u_sram1` logically & physically connected on Metal4 (`VDD!`: 11 `VPWR` stripes, `VDDARRAY!`: 9 `VPWR` stripes, `VSS!`: 11 `VGND` stripes each; `49 VPWR` / `48 VGND` stripes total) |
 | **DRC / LVS / Antenna** | **0** routing DRC (`Checker.TrDRC`) · **0** Netgen LVS errors (`Checker.LVS`) · Antenna **PASS** · Full IHP-SG13CMOS5L KLayout DRC precheck (`Minimum DRC enabled: false`) **PASS** |
-| **Post-Route Gate-Level Sim (`gl_test`)** | **20/20 PASS** (`T1`–`T20`, 0 failures) |
+| **Post-Route Gate-Level Sim (`gl_test`)** | **21/21 PASS** (`T1`–`T21`, 0 failures) |
 
 ## AI Tool Usage Disclosure
 
