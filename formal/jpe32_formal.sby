@@ -1,0 +1,17 @@
+[tasks]
+bmc
+
+[options]
+bmc: mode bmc
+bmc: depth 20
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal tt_um_jpe30_hardcaml.v jpe32_formal.sv
+prep -top jpe32_formal
+
+[files]
+../src/tt_um_jpe30_hardcaml.v
+jpe32_formal.sv

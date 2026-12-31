@@ -2,11 +2,13 @@ name: formal
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 jobs:
   lean4:
+    name: Lean 4 Algorithmic Proofs
     runs-on: instabox-medium
     steps:
       - name: Checkout repository
@@ -17,5 +19,54 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.14.0
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
-      - name: Verify JPE-3.0 Lean 4 mathematical proofs (0 sorry)
+      - name: Verify Lean 4 algorithmic proofs (0 sorry)
         run: lean formal/Jpe30Spec.lean
+
+  rtl_formal:
+    name: Yosys SAT RTL Formal Proofs
+    runs-on: instabox-medium
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Yosys & Verilator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq yosys verilator
+
+      - name: Verilator lint (-Wall, 0 warnings)
+        run: verilator --lint-only -Wall --top-module tt_um_jpe30 src/tt_um_jpe30_hardcaml.v src/sram_bb.v
+
+      - name: Prove 7 RTL safety invariants on generated Verilog (BMC depth 20)
+        run: |
+          yosys -q -p "read_verilog -sv -formal src/tt_um_jpe30_hardcaml.v formal/jpe32_formal.sv; prep -top jpe32_formal; flatten; memory_map; opt -fast; async2sync; dffunmap; sat -verify -prove-asserts -seq 20 -set-init-zero"
+
+  hardcaml_regen_and_lockstep:
+    name: Hardcaml Regen Diff + OCaml Lockstep Fuzzer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup OCaml & opam
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 4.14.2
+
+      - name: Install Hardcaml v0.15.0
+        run: opam install -y dune base stdio ppx_jane ppx_deriving_hardcaml hardcaml.v0.15.0
+
+      - name: Build Hardcaml & run Cyclesim + OCaml Reference-Model Lockstep Fuzzer
+        run: |
+          eval $(opam env)
+          cd hardcaml
+          dune build
+          dune runtest --no-buffer
+
+      - name: Regenerate Verilog from Hardcaml and fail on diff
+        run: |
+          eval $(opam env)
+          cd hardcaml
+          dune exec bin/generate.exe -- ../src/tt_um_jpe30_hardcaml.v
+          cd ..
+          git diff --exit-code src/tt_um_jpe30_hardcaml.v

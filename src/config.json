@@ -1,9 +1,9 @@
 {
-  "//": "Tiny Tapeout ttihp27a configuration for JPE-3.0 (Hardcaml RTL, 8x4 tiles, 2x 512x16 IHP CMOS5L SRAM)",
+  "//": "Tiny Tapeout ttihp27a configuration for JPE-3.2 (Hardcaml RTL, 8x4 tiles, 2x 512x16 IHP CMOS5L SRAM). Matches TinyTapeout/ttihp-cmos5l-sram-example PDN + enabled OpenROAD.IRDropReport.",
   "PL_TARGET_DENSITY_PCT": 45,
   "CLOCK_PERIOD": 16.67,
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.25,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
   "CLOCK_PORT": "clk",
@@ -11,7 +11,7 @@
     "flow": "Classic",
     "substituting_steps": {
       "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
-      "OpenROAD.IRDropReport": null
+      "OpenROAD.IRDropReport": "Project.VerifyPowerConnectivity"
     }
   },
   "MACROS": {
@@ -80,5 +80,14 @@
   "RUN_CTS": 1,
   "FP_PDN_MULTILAYER": 0,
   "MAGIC_DEF_LABELS": 0,
-  "MAGIC_WRITE_LEF_PINONLY": 1
+  "MAGIC_WRITE_LEF_PINONLY": 1,
+  "PL_RESIZER_DESIGN_OPTIMIZATIONS": 1,
+  "PL_RESIZER_TIMING_OPTIMIZATIONS": 1,
+  "GRT_RESIZER_DESIGN_OPTIMIZATIONS": 1,
+  "GRT_RESIZER_TIMING_OPTIMIZATIONS": 1,
+  "SYNTH_STRATEGY": "DELAY 4",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.5,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.25,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "MAX_FANOUT_CONSTRAINT": 6
 }

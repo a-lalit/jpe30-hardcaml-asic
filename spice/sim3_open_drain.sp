@@ -1,5 +1,5 @@
 * JPE-3.0 Open-Drain Wired-AND Bus (4.7k pull-up, 20 pF bus cap)
-.lib "/tmp/gh_repo_jpe30/spice/ihp130_bsim4_corners.inc" ss
+.lib "ihp130_bsim4_corners.inc" ss
 .temp 125
 Vdd vdd 0 1.2
 Vss vss 0 0

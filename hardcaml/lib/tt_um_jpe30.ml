@@ -28,7 +28,8 @@ end
 
 module Make (Sram : Jpe_sram.S) = struct
   let create scope (i : _ I.t) =
-    let _unused_ena = i.ena in
+    (* JPE-3.1 (RT-13): qualify host CS_N and engine run_en with Tiny Tapeout ena *)
+    let ena_n = ~:(i.ena) in
 
     (* 2-FF Async-Assert, Sync-Deassert Reset Synchronizer *)
     let rst_spec = Jpe_crc.reg_spec_active_low ~clock:i.clk ~rst_n:i.rst_n () in
@@ -60,6 +61,8 @@ module Make (Sram : Jpe_sram.S) = struct
     let pee1_stack_ovf_w = wire 1 in
     let pee0_pc_w = wire 9 in
     let pee1_pc_w = wire 9 in
+    let pee0_status_w = wire 8 in
+    let pee1_status_w = wire 8 in
     let pee0_tx_pop_w = wire 1 in
     let pee0_rx_din_w = wire 8 in
     let pee0_rx_push_w = wire 1 in
@@ -106,12 +109,14 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_host.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; host_cs_n = bit i.ui_in 0
+        ; host_cs_n = bit i.ui_in 0 |: ena_n
         ; host_sclk = bit i.ui_in 1
         ; host_io_in = select i.uio_in 3 0
         ; sys_status
         ; pee0_pc = pee0_pc_w
         ; pee1_pc = pee1_pc_w
+        ; pee0_status = pee0_status_w
+        ; pee1_status = pee1_status_w
         ; sram0_rdata = sram0_dout_w
         ; sram1_rdata = sram1_dout_w
         ; pee0_rx_dout = pee0_rx_dout_w
@@ -120,13 +125,14 @@ module Make (Sram : Jpe_sram.S) = struct
     in
 
     let sys_ctrl = host.sys_ctrl in
+    let xbar_rst_free = ~:(bit sys_ctrl 2) &: ~:(bit sys_ctrl 3) in
     let xbar_0to1_xfer =
       bit sys_ctrl 6 &: ~:pee0_rx_empty_w &: ~:pee1_tx_full_w
-      &: ~:(host.pee1_tx_push) &: ~:(host.pee0_rx_pop)
+      &: ~:(host.pee1_tx_push) &: ~:(host.pee0_rx_pop) &: xbar_rst_free
     in
     let xbar_1to0_xfer =
       bit sys_ctrl 7 &: ~:pee1_rx_empty_w &: ~:pee0_tx_full_w
-      &: ~:(host.pee0_tx_push) &: ~:(host.pee1_rx_pop)
+      &: ~:(host.pee0_tx_push) &: ~:(host.pee1_rx_pop) &: xbar_rst_free
     in
     let sram_load_mode = bit sys_ctrl 4 in
 
@@ -245,6 +251,24 @@ module Make (Sram : Jpe_sram.S) = struct
     let pee0_coll = ~:(bit pee0_pins_oe_w 0) &: ~:(bit bidir_in_s2 0) in
     let pee1_coll = ~:(bit pee1_pins_oe_w 0) &: ~:(bit bidir_in_s2 2) in
 
+    (* 10-pin selectable RX input mux per engine (allows decoded IN from ui[2:7] or uio[4:7], e.g. USB D+ on uio[4]) *)
+    let pee0_rx_pins =
+      [ bit proto_in_s2 0; bit proto_in_s2 1; bit proto_in_s2 2
+      ; bit proto_in_s2 3; bit proto_in_s2 4; bit proto_in_s2 5
+      ; bit bidir_in_s2 0; bit bidir_in_s2 1; bit bidir_in_s2 2; bit bidir_in_s2 3
+      ; gnd; gnd; gnd; gnd; gnd; gnd
+      ]
+    in
+    let pee1_rx_pins =
+      [ bit proto_in_s2 3; bit proto_in_s2 4; bit proto_in_s2 5
+      ; bit proto_in_s2 0; bit proto_in_s2 1; bit proto_in_s2 2
+      ; bit bidir_in_s2 2; bit bidir_in_s2 3; bit bidir_in_s2 0; bit bidir_in_s2 1
+      ; gnd; gnd; gnd; gnd; gnd; gnd
+      ]
+    in
+    let pee0_rx_pin_in = mux (select host.pee0_io_ext 3 0) pee0_rx_pins in
+    let pee1_rx_pin_in = mux (select host.pee1_io_ext 3 0) pee1_rx_pins in
+
     (* Protocol Execution Engines 0 and 1 *)
     let pee0 =
       Jpe_pee.hierarchical
@@ -252,7 +276,7 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_pee.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; run_en = bit sys_ctrl 0 &: ~:sram_load_mode
+        ; run_en = i.ena &: bit sys_ctrl 0 &: ~:sram_load_mode
         ; soft_rst = bit sys_ctrl 2
         ; cfg_reg = host.pee0_cfg
         ; clkdiv_inc = host.pee0_clkdiv
@@ -263,6 +287,7 @@ module Make (Sram : Jpe_sram.S) = struct
         ; crc_seed = host.pee0_crc_seed
         ; sram_dout = sram0_dout
         ; pins_in = select bidir_in_s2 1 0 @: proto_in_s2
+        ; rx_pin_in = pee0_rx_pin_in
         ; rx_hist_pair = pee0_rx_hist
         ; se0_detect = pee0_se0
         ; bus_collision = pee0_coll
@@ -278,7 +303,7 @@ module Make (Sram : Jpe_sram.S) = struct
         scope
         { Jpe_pee.I.clk = i.clk
         ; rst_n = rst_sync_n
-        ; run_en = bit sys_ctrl 1 &: ~:sram_load_mode
+        ; run_en = i.ena &: bit sys_ctrl 1 &: ~:sram_load_mode
         ; soft_rst = bit sys_ctrl 3
         ; cfg_reg = host.pee1_cfg
         ; clkdiv_inc = host.pee1_clkdiv
@@ -289,6 +314,7 @@ module Make (Sram : Jpe_sram.S) = struct
         ; crc_seed = host.pee1_crc_seed
         ; sram_dout = sram1_dout
         ; pins_in = concat_msb [ select bidir_in_s2 3 2; select proto_in_s2 2 0; select proto_in_s2 5 3 ]
+        ; rx_pin_in = pee1_rx_pin_in
         ; rx_hist_pair = pee1_rx_hist
         ; se0_detect = pee1_se0
         ; bus_collision = pee1_coll
@@ -306,6 +332,8 @@ module Make (Sram : Jpe_sram.S) = struct
     pee0_stack_ovf_w <== pee0.stack_ovf;
     pee1_stack_ovf_w <== pee1.stack_ovf;
     pee0_pc_w <== pee0.pc_dbg;
+    pee0_status_w <== concat_msb [ zero 3; bit pee0.pc_dbg 8; pee0.stack_ovf; pee0.bad_exec_sticky; pee0.rx_overrun; pee0.tx_underrun ];
+    pee1_status_w <== concat_msb [ zero 3; bit pee1.pc_dbg 8; pee1.stack_ovf; pee1.bad_exec_sticky; pee1.rx_overrun; pee1.tx_underrun ];
     pee1_pc_w <== pee1.pc_dbg;
     pee0_tx_pop_w <== pee0.tx_fifo_pop;
     pee0_rx_din_w <== pee0.rx_fifo_din;

@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 SPICE_DIR = os.path.dirname(os.path.abspath(__file__))
-CORNERS_INC = os.path.join(SPICE_DIR, "ihp130_bsim4_corners.inc")
+CORNERS_INC = "ihp130_bsim4_corners.inc"
 
 INV_SUBCKT = """
 .subckt inv_x4 in out vdd vss
@@ -36,7 +36,8 @@ def run_ngspice(name: str, netlist: str) -> str:
     with open(sp_path, "w") as f:
         f.write(netlist)
     proc = subprocess.run(
-        ["ngspice", "-b", sp_path],
+        ["ngspice", "-b", f"{name}.sp"],
+        cwd=SPICE_DIR,
         capture_output=True,
         text=True,
         check=False,
@@ -213,12 +214,49 @@ C4 out 0 50f
     print("  PASS SIM 4: 25/25 Monte Carlo Vt/VDD/Temp stress samples passed with 0 NaNs.\n")
 
 
+
+
+def sim5_tt_mux_rc() -> None:
+    print("=== SIM 5: Tiny Tapeout Mux RC (R_mux=200 Ohm, C_load=15 pF, SS 1.08V 125C) ===")
+    net = f"""* JPE-3.1 TT Mux RC Characterization (200 Ohm mux + 15 pF board load)
+.lib "{CORNERS_INC}" ss
+.temp 125
+{INV_SUBCKT}
+Vdd vdd 0 1.08
+Vss vss 0 0
+Vdin din 0 PULSE(0 1.08 5n 0.2n 0.2n 40n 100n)
+Xdrv din pad_int vdd vss inv_x16
+Rmux pad_int pad_pin 200
+Cload pad_pin 0 15p
+* Open-drain path through TT mux
+Voe oe_n 0 PULSE(0 1.08 10n 1n 1n 50n 120n)
+Rpu vdd od_pin 4.7k
+Cod od_pin 0 15p
+Rmux_od od_int od_pin 200
+Xn_od od_int oe_n vss vss sg13_lv_nmos w=12u l=0.13u
+.tran 50p 110n
+.meas tran t_rise_mux TRIG v(pad_pin) VAL=0.216 RISE=1 TARG v(pad_pin) VAL=0.864 RISE=1
+.meas tran t_fall_mux TRIG v(pad_pin) VAL=0.864 FALL=1 TARG v(pad_pin) VAL=0.216 FALL=1
+.meas tran vol_od_mux MIN v(od_pin) FROM=25n TO=55n
+.end
+"""
+    log = run_ngspice("sim5_tt_mux_rc", net)
+    tr = parse_meas(log, "t_rise_mux") * 1e9
+    tf = parse_meas(log, "t_fall_mux") * 1e9
+    vol = parse_meas(log, "vol_od_mux")
+    print(f"  [TT MUX 200R/15pF SS] tr={tr:.2f} ns  tf={tf:.2f} ns  open-drain VOL={vol:.4f} V")
+    assert tr < 40.0 and tf < 40.0, f"TT mux RC edge too slow: tr={tr:.2f}ns tf={tf:.2f}ns"
+    assert vol < 0.20, f"Open-drain VOL through TT mux too high: {vol:.4f}V"
+    print("  PASS SIM 5: TT mux RC (200R/15pF) characterized; open-drain VOL < 0.20 V (external level shifters required for 3.3V/5V).\n")
+
+
 def main() -> int:
     sim1_pvt_clock_tree()
     sim2_diff_io_eye()
     sim3_open_drain_can_i2c()
     sim4_monte_carlo_pvt()
-    print("ALL 4 JPE-3.0 ADVANCED SPICE VERIFICATION SUITES PASSED!")
+    sim5_tt_mux_rc()
+    print("ALL 5 JPE-3.1 ADVANCED SPICE VERIFICATION SUITES PASSED!")
     return 0
 
 

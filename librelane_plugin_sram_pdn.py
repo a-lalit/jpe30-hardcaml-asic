@@ -1,13 +1,13 @@
 """
-LibreLane plugin: extend the tile's Metal4 power stripes over the IHP SRAM
-macro (see odb_stripes.py for what the step does and why).
+LibreLane plugin:
+1. Project.ExtendPowerStripes — extend the tile's Metal4 power stripes over the
+   IHP SRAM macros (see odb_stripes.py).
+2. Project.VerifyPowerConnectivity — post-route OpenDB verification confirming
+   both u_sram0 and u_sram1 (VDD!, VDDARRAY!, VSS!) are logically and physically
+   connected to full-height VPWR/VGND Metal4 stripes (see odb_verify_pdn.py).
 
 Based on Ken Pettit's librelane_plugin_prism_pdn.py from
 https://github.com/kdp1965/ihp-um-janestreet-prism.
-
-LibreLane loads this file automatically, as it imports any librelane_plugin_*
-module from the directory it runs in (the repository root). The "meta" block
-in src/config.json runs the step right after OpenROAD.GeneratePDN.
 """
 import os
 from decimal import Decimal
@@ -43,3 +43,21 @@ class ExtendPowerStripes(OdbpyStep):
         if self.config["EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER"]:
             cmd += ["--sram-array-every-other"]
         return cmd
+
+
+@Step.factory.register()
+class VerifyPowerConnectivity(OdbpyStep):
+    id = "Project.VerifyPowerConnectivity"
+    name = "Verify Post-Route SRAM Power Connectivity"
+
+    config_vars = [
+        Variable("EXTEND_STRIPES_LAYER", str, "PDN stripe layer to verify.", default="Metal4"),
+    ]
+
+    def get_script_path(self):
+        return os.path.join(HERE, "odb_verify_pdn.py")
+
+    def get_command(self):
+        return super().get_command() + [
+            "--layer", self.config["EXTEND_STRIPES_LAYER"],
+        ]

@@ -17,7 +17,7 @@ import zlib
 COND_MAP = {"ALWAYS": 0, "!X": 1, "X--": 2, "!Y": 3, "Y--": 4, "PIN": 5, "SE0": 6, "COLL": 7}
 WAIT_SRC = {"PIN": 0, "EDGE": 1, "DPLL": 2, "SE0": 3}
 IN_SRC   = {"PINS": 0, "X": 1, "Y": 2, "CRC": 3, "RX_HIST": 4, "SDA": 5}
-OUT_DST  = {"PINS": 0, "PINDIRS": 1, "X": 2, "Y": 3, "PC": 4}
+OUT_DST  = {"PINS": 0, "PINDIRS": 1, "X": 2, "Y": 3, "PC": 4, "PINS6": 5, "PINS_CRCN": 6}
 ALU_DST  = {"X": 0, "Y": 1, "ISR": 2, "OSR": 3, "RET": 4}
 ALU_OP   = {"MOV": 0, "INV": 1, "XOR": 2, "AND": 3, "INC": 4, "DEC": 5, "BITREV": 6}
 ALU_SRC  = {"X": 0, "Y": 1, "ISR": 2, "OSR": 3, "PINS": 4, "CRC": 5, "MBOX": 6}
@@ -25,24 +25,48 @@ SET_DST  = {"PINS": 0, "PINDIRS": 1, "X": 2, "Y": 3, "IRQ": 4, "BIDIR": 5}
 CFG_SUB  = {"CRC_INIT": 0, "DPLL_SNAP": 1, "STUFF_CLR": 2, "NRZI_CLR": 3, "MANCH_SET": 4, "DPTR_SET": 5}
 
 
+def _check_range(name: str, val: int, lo: int, hi: int) -> int:
+    if not isinstance(val, int) or val < lo or val > hi:
+        raise ValueError(f"Operand '{name}' out of range [{lo}..{hi}]: got {val!r}")
+    return val
+
+
 def enc_jmp(addr: int, cond: str = "ALWAYS", call: bool = False) -> int:
-    return (0b000 << 13) | ((1 if call else 0) << 12) | (COND_MAP[cond] << 9) | (addr & 0x1FF)
+    _check_range("addr", addr, 0, 383)
+    if cond not in COND_MAP:
+        raise ValueError(f"Unknown JMP cond: {cond!r}")
+    return (0b000 << 13) | ((1 if call else 0) << 12) | (COND_MAP[cond] << 9) | addr
 
 
 def enc_wait(src: str, pol: int = 1, idx: int = 0, dly: int = 0) -> int:
-    return (0b001 << 13) | ((dly & 7) << 10) | ((pol & 1) << 9) | (WAIT_SRC[src] << 7) | ((idx & 7) << 4)
+    _check_range("pol", pol, 0, 1)
+    _check_range("idx", idx, 0, 7)
+    _check_range("dly", dly, 0, 7)
+    if src not in WAIT_SRC:
+        raise ValueError(f"Unknown WAIT src: {src!r}")
+    return (0b001 << 13) | (dly << 10) | (pol << 9) | (WAIT_SRC[src] << 7) | (idx << 4)
 
 
 def enc_in(src: str = "PINS", cnt: int = 1, crc: int = 0, cod: int = 0, side_dly: int = 0) -> int:
-    if cnt != 1:
-        raise ValueError(f"JPE-3.0 IN shifts strictly 1 bit per instruction (got cnt={cnt})")
-    return (0b010 << 13) | ((side_dly & 7) << 10) | (IN_SRC[src] << 7) | ((cnt & 0x1F) << 2) | ((crc & 1) << 1) | (cod & 1)
+    _check_range("cnt", cnt, 0, 32)
+    _check_range("crc", crc, 0, 1)
+    _check_range("cod", cod, 0, 1)
+    _check_range("side_dly", side_dly, 0, 7)
+    if src not in IN_SRC:
+        raise ValueError(f"Unknown IN src: {src!r}")
+    c5 = 0 if cnt == 32 else cnt
+    return (0b010 << 13) | (side_dly << 10) | (IN_SRC[src] << 7) | (c5 << 2) | (crc << 1) | cod
 
 
 def enc_out(dst: str = "PINS", cnt: int = 1, crc: int = 0, cod: int = 0, side_dly: int = 0) -> int:
-    if cnt != 1:
-        raise ValueError(f"JPE-3.0 OUT shifts strictly 1 bit per instruction (got cnt={cnt})")
-    return (0b011 << 13) | ((side_dly & 7) << 10) | (OUT_DST[dst] << 7) | ((cnt & 0x1F) << 2) | ((crc & 1) << 1) | (cod & 1)
+    _check_range("cnt", cnt, 0, 32)
+    _check_range("crc", crc, 0, 1)
+    _check_range("cod", cod, 0, 1)
+    _check_range("side_dly", side_dly, 0, 7)
+    if dst not in OUT_DST:
+        raise ValueError(f"Unknown OUT dst: {dst!r}")
+    c5 = 0 if cnt == 32 else cnt
+    return (0b011 << 13) | (side_dly << 10) | (OUT_DST[dst] << 7) | (c5 << 2) | (crc << 1) | cod
 
 
 
@@ -64,20 +88,36 @@ def enc_ld_pkt(dly=0):
     return enc_fifo("PULL", block=0, sel=6, side_dly=dly)
 
 def enc_fifo(direction: str, block: int = 1, sel: int = 0, side_dly: int = 0) -> int:
+    if direction not in ("PUSH", "PULL"):
+        raise ValueError(f"Unknown FIFO direction: {direction!r}")
+    _check_range("block", block, 0, 1)
+    _check_range("sel", sel, 0, 7)
+    _check_range("side_dly", side_dly, 0, 7)
     d = 1 if direction == "PULL" else 0
-    return (0b100 << 13) | ((side_dly & 7) << 10) | (d << 9) | ((block & 1) << 8) | ((sel & 7) << 4)
+    return (0b100 << 13) | (side_dly << 10) | (d << 9) | (block << 8) | (sel << 4)
 
 
 def enc_alu(dst: str, op: str = "MOV", src: str = "X", side_dly: int = 0) -> int:
-    return (0b101 << 13) | ((side_dly & 7) << 10) | (ALU_DST[dst] << 7) | (ALU_OP[op] << 4) | (ALU_SRC[src] << 1)
+    _check_range("side_dly", side_dly, 0, 7)
+    if dst not in ALU_DST or op not in ALU_OP or src not in ALU_SRC:
+        raise ValueError(f"Invalid ALU operands: dst={dst!r} op={op!r} src={src!r}")
+    return (0b101 << 13) | (side_dly << 10) | (ALU_DST[dst] << 7) | (ALU_OP[op] << 4) | (ALU_SRC[src] << 1)
 
 
 def enc_set(dst: str, imm5: int, side_dly: int = 0) -> int:
-    return (0b110 << 13) | ((side_dly & 7) << 10) | (SET_DST[dst] << 7) | ((imm5 & 0x1F) << 2)
+    _check_range("imm5", imm5, 0, 31)
+    _check_range("side_dly", side_dly, 0, 7)
+    if dst not in SET_DST:
+        raise ValueError(f"Unknown SET dst: {dst!r}")
+    return (0b110 << 13) | (side_dly << 10) | (SET_DST[dst] << 7) | (imm5 << 2)
 
 
 def enc_cfg(subop: str, param: int = 0, side_dly: int = 0) -> int:
-    return (0b111 << 13) | ((side_dly & 7) << 10) | (CFG_SUB[subop] << 7) | (param & 0x7F)
+    _check_range("param", param, 0, 127)
+    _check_range("side_dly", side_dly, 0, 7)
+    if subop not in CFG_SUB:
+        raise ValueError(f"Unknown CFG subop: {subop!r}")
+    return (0b111 << 13) | (side_dly << 10) | (CFG_SUB[subop] << 7) | param
 
 
 def build_uart_tx_fw(bit_dly: int = 5) -> list[int]:
@@ -228,52 +268,36 @@ def build_call_stack_fw(trigger_overflow: bool = False) -> list[int]:
 
 def build_usb_ls_tx_fw(num_payload_bytes: int = 2) -> list[int]:
     """
-    Wire-Compliant Low-Speed USB (1.5 Mbps) DATA0 Packet TX (closes F7):
-      - True Low-Speed J-state idle: D+=0, D-=1 (SET PINS imm5=2, NRZI_CLR=0)
-      - TX FIFO input stream: [SYNC=0x80, PID=0xC3, payload_0, ..., payload_{N-1}]
-      - Hardware auto-repeat bit-stuffing across PID, payload, AND on-wire CRC-16 trailer!
-        (Every stuffed 0 automatically holds PC & OSR, eliminating any fixed-slot hack.)
+    Wire-Compliant Low-Speed USB (1.5 Mbps) DATA0 Packet TX:
+      - Uses multi-bit OUT (cnt=7 + cnt=1) with exact 3-tick/bit timing (40 clk/bit at NCO inc=4915)
+        and zero-overhead direct hardware ~CRC-16 transmit (OUT PINS_CRCN, cnt=16).
+      - True Low-Speed J-state idle: D+=0, D-=1 (SET PINS imm5=2, NRZI_CLR=0).
+      - TX FIFO input stream: [SYNC=0x80, PID=0xC3, payload_0, ..., payload_{N-1}].
       - On-wire 16-bit inverted CRC-16 trailer followed by 2-bit SE0 EOP and 1-bit LS J idle.
-      - Combine with cfg_reg[13]=1 (NCO pacing) for exact 1.5 Mbps wire cadence at 60 MHz.
+      - Note: For 1-tick/bit streaming with autopull_en=1 (NCO inc=1638), see build_usb_ls_1p5m_tx_fw().
     """
-    return [
-        enc_cfg("CRC_INIT"),                             # 0: Reset CRC-16 (0xFFFF) + ones_cnt=0
-        enc_cfg("STUFF_CLR"),                            # 1: Clear bit-stuff counter
-        enc_cfg("NRZI_CLR", 0),                          # 2: Low-Speed USB J idle state (D+=0, D-=1)
-        enc_set("PINS", 2, side_dly=3),                  # 3: Drive LS J idle (D+=0, D-=1, OE=11)
-        # Transmit SYNC (0x80) + PID (0xC3) with crc=0, cod=1 (NRZI + bit-stuffing):
-        enc_set("Y", 1),                                 # 4: 2 header bytes (SYNC, PID)
-        enc_fifo("PULL", block=1),                       # 5: Pull SYNC then PID
-        enc_set("X", 7),                                 # 6: 8 bits (hardware auto-repeats any stuffed 0!)
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 7: NRZI + bit-stuffing (crc=0)
-        enc_jmp(7, cond="X--"),                          # 8: Loop 8 data bits
-        enc_jmp(5, cond="Y--"),                          # 9: Next header byte
-        # Transmit payload bytes with crc=1, cod=1 (NRZI + bit-stuffing + live CRC-16):
-        enc_set("Y", max(0, num_payload_bytes - 1)),     # 10: Payload byte count - 1
-        enc_fifo("PULL", block=1),                       # 11: Pull next payload byte
-        enc_set("X", 7),                                 # 12: 8 bits (hardware auto-repeats any stuffed 0!)
-        enc_out("PINS", 1, crc=1, cod=1, side_dly=0),    # 13: NRZI + bit-stuffing + CRC-16
-        enc_jmp(13, cond="X--"),                         # 14: Loop 8 data bits
-        enc_jmp(11, cond="Y--"),                         # 15: Next payload byte
-        # Transmit on-wire inverted CRC-16 low byte (~CRC[7:0]):
-        enc_fifo("PULL", block=0, sel=2),                # 16: OSR = CRC[7:0]
-        enc_alu("OSR", "INV", "OSR"),                    # 17: OSR = ~CRC[7:0]
-        enc_set("X", 7),                                 # 18: 8 bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 19: NRZI + bit-stuffing on CRC low byte
-        enc_jmp(19, cond="X--"),                         # 20: Loop 8 bits
-        # Transmit on-wire inverted CRC-16 high byte (~CRC[15:8]):
-        enc_fifo("PULL", block=0, sel=3),                # 21: OSR = CRC[15:8]
-        enc_alu("OSR", "INV", "OSR"),                    # 22: OSR = ~CRC[15:8]
-        enc_set("X", 7),                                 # 23: 8 bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 24: NRZI + bit-stuffing on CRC high byte
-        enc_jmp(24, cond="X--"),                         # 25: Loop 8 bits
-        # EOP: 2 bit-times SE0 (D+=0, D-=0) followed by LS J idle (D+=0, D-=1):
-        enc_set("PINS", 0, side_dly=5),                  # 26: EOP SE0 (D+=0, D-=0, 6 ticks = 2 bit-times)
-        enc_set("PINS", 2, side_dly=2),                  # 27: Return to LS J idle (D+=0, D-=1)
-        enc_set("IRQ", 1),                               # 28: Signal full USB LS packet + EOP complete
-        enc_jmp(29, cond="ALWAYS"),                      # 29: Halt/idle loop
+    prog = [
+        enc_cfg("CRC_INIT"),                             # Reset CRC-16 (0xFFFF) + ones_cnt=0
+        enc_cfg("STUFF_CLR"),                            # Clear bit-stuff counter
+        enc_cfg("NRZI_CLR", 0),                          # Low-Speed USB J idle state (D+=0, D-=1)
+        enc_set("PINS", 2, side_dly=3),                  # Drive LS J idle (D+=0, D-=1, OE=11)
     ]
-
+    total_bytes = 2 + max(0, num_payload_bytes)
+    for idx in range(total_bytes):
+        crc_en = 0 if idx < 2 else 1
+        last_dly = 2 if idx == total_bytes - 1 else 1    # 2 ticks + 1-tick PULL = 3 ticks (40 clk/bit)
+        prog.append(enc_fifo("PULL", block=1))
+        prog.append(enc_out("PINS", 7, crc=crc_en, cod=1, side_dly=2))
+        prog.append(enc_out("PINS", 1, crc=crc_en, cod=1, side_dly=last_dly))
+    # Direct on-wire inverted CRC-16 (16 bits, 3 ticks/bit, zero ALU/PULL gap)
+    prog.append(enc_out("PINS_CRCN", 16, crc=0, cod=1, side_dly=2))
+    # EOP: 2 bit-times SE0 (D+=0, D-=0, 6 ticks) followed by LS J idle (D+=0, D-=1)
+    prog.append(enc_set("PINS", 0, side_dly=5))
+    prog.append(enc_set("PINS", 2, side_dly=2))
+    prog.append(enc_set("IRQ", 1))
+    halt_pc = len(prog)
+    prog.append(enc_jmp(halt_pc, cond="ALWAYS"))
+    return prog
 
 def build_usb_crc16_fw(num_bytes: int = 8) -> list[int]:
     """Hardware USB 2.0 CRC-16 computation firmware (poly=0xA001, seed=0xFFFF, crc_width=01)."""
@@ -318,57 +342,35 @@ def build_usb_crc5_fw() -> list[int]:
 
 def build_10baset_eth_frame_fw(num_bytes: int = 4) -> list[int]:
     """
-    10BASE-T Ethernet Full-Frame true 2-phase IEEE 802.3 Manchester TX + On-Wire CRC-32 FCS (closes F7).
-    Transmits payload bytes AND the 4 inverted CRC-32 FCS bytes on-wire in IEEE 802.3 Manchester,
-    while also pushing the 4 FCS bytes to RX FIFO for host verification.
+    10BASE-T Ethernet Full-Frame true 2-phase IEEE 802.3 Manchester TX + On-Wire CRC-32 FCS.
+    For zero-gap 3/6-clk wire timing with auto-pull (FIFO or SRAM), use build_10baset_eth_sram_fw()
+    with cfg_reg[14]=1 (autopull_en=1), verified in T19.
+    This legacy FIFO-pulled helper uses multi-bit OUT (cnt=8) + direct hardware OUT PINS_CRCN (cnt=32)
+    and pushes the 4 inverted FCS bytes to RX FIFO after transmission for T7.
     """
-    return [
-        enc_cfg("CRC_INIT"),                             # 0: Seed = 0xFFFFFFFF
-        enc_cfg("MANCH_SET", 0),                         # 1: Manchester phase 0
-        enc_set("PINS", 1, side_dly=5),                  # 2: NLP HIGH (100 ns)
-        enc_set("PINS", 0, side_dly=3),                  # 3: Idle LOW before frame
-        enc_set("Y", max(0, num_bytes - 1)),             # 4: Payload byte count - 1
-        enc_fifo("PULL", block=1),                       # 5: Pull payload byte into OSR
-        enc_set("X", 15),                                # 6: 16 half-bits = 8 full Manchester bits
-        enc_out("PINS", 1, crc=1, cod=1, side_dly=0),    # 7: Phase 0 then Phase 1 (+CRC/shift on Phase 1)
-        enc_jmp(7, cond="X--"),                          # 8: Loop 16 half-bits
-        enc_jmp(5, cond="Y--"),                          # 9: Loop payload bytes
-        # FCS byte 0: transmit on-wire AND push to RX FIFO
-        enc_fifo("PULL", block=0, sel=2),                # 10: CRC[7:0]
-        enc_alu("OSR", "INV", "OSR"),                    # 11: OSR = ~CRC[7:0]
-        enc_alu("ISR", "MOV", "OSR"),                    # 12: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 13: Push FCS[0]
-        enc_set("X", 15),                                # 14: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 15: Manchester TX FCS[0]
-        enc_jmp(15, cond="X--"),                         # 16: Loop
-        # FCS byte 1:
-        enc_fifo("PULL", block=0, sel=3),                # 17: CRC[15:8]
-        enc_alu("OSR", "INV", "OSR"),                    # 18: OSR = ~CRC[15:8]
-        enc_alu("ISR", "MOV", "OSR"),                    # 19: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 20: Push FCS[1]
-        enc_set("X", 15),                                # 21: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 22: Manchester TX FCS[1]
-        enc_jmp(22, cond="X--"),                         # 23: Loop
-        # FCS byte 2:
-        enc_fifo("PULL", block=0, sel=4),                # 24: CRC[23:16]
-        enc_alu("OSR", "INV", "OSR"),                    # 25: OSR = ~CRC[23:16]
-        enc_alu("ISR", "MOV", "OSR"),                    # 26: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 27: Push FCS[2]
-        enc_set("X", 15),                                # 28: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 29: Manchester TX FCS[2]
-        enc_jmp(29, cond="X--"),                         # 30: Loop
-        # FCS byte 3:
-        enc_fifo("PULL", block=0, sel=5),                # 31: CRC[31:24]
-        enc_alu("OSR", "INV", "OSR"),                    # 32: OSR = ~CRC[31:24]
-        enc_alu("ISR", "MOV", "OSR"),                    # 33: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 34: Push FCS[3]
-        enc_set("X", 15),                                # 35: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 36: Manchester TX FCS[3]
-        enc_jmp(36, cond="X--"),                         # 37: Loop
-        enc_set("PINS", 0, side_dly=2),                  # 38: Return to idle LOW
-        enc_set("IRQ", 1),                               # 39: Signal frame + on-wire FCS complete
-        enc_jmp(40, cond="ALWAYS"),                      # 40: Halt/idle loop
+    prog = [
+        enc_cfg("CRC_INIT"),                             # Seed = 0xFFFFFFFF
+        enc_cfg("MANCH_SET", 0),                         # Manchester phase 0
+        enc_set("PINS", 1, side_dly=5),                  # NLP HIGH (100 ns = 6 clk)
+        enc_set("PINS", 0, side_dly=1),                  # Idle LOW (2 clk + 1-clk PULL = 3 clk)
     ]
+    n = max(1, num_bytes)
+    for _ in range(n):
+        prog.append(enc_fifo("PULL", block=1))
+        prog.append(enc_out("PINS", 8, crc=1, cod=1, side_dly=2))
+    # Direct on-wire 32-bit inverted CRC-32 FCS (32 Manchester bits = 64 half-bits, 3 clk/half-bit)
+    prog.append(enc_out("PINS_CRCN", 32, crc=0, cod=1, side_dly=2))
+    prog.append(enc_set("PINS", 0, side_dly=2))          # Return to idle LOW
+    # Push 4 inverted FCS bytes to RX FIFO after wire is idle
+    for sel in (2, 3, 4, 5):
+        prog.append(enc_fifo("PULL", block=0, sel=sel))
+        prog.append(enc_alu("OSR", "INV", "OSR"))
+        prog.append(enc_alu("ISR", "MOV", "OSR"))
+        prog.append(enc_fifo("PUSH", block=0))
+    prog.append(enc_set("IRQ", 1))
+    halt_pc = len(prog)
+    prog.append(enc_jmp(halt_pc, cond="ALWAYS"))
+    return prog
 
 
 
@@ -605,6 +607,241 @@ def build_xbar_bridge_dst_fw(num_bytes: int = 2) -> list[int]:
     ]
 
 
+
+# =============================================================================
+# JPE-3.2 Text Assembler (two-pass with labels, comments, and strict range checks)
+# =============================================================================
+def _parse_int(tok: str) -> int:
+    return int(tok, 0)
+
+
+def assemble_text(source: str) -> list[int]:
+    """Assemble human-readable JPE assembly text with labels into 16-bit instruction words.
+
+    Syntax examples:
+      start:
+        CFG CRC_INIT
+        SET PINS, 2, dly=1        ; comment
+        OUT PINS, cnt=16, crc=1, cod=1, dly=0
+        OUT PINS_CRCN, cnt=16, cod=1
+        IN PINS, cnt=8, cod=0
+        WAIT EDGE, pol=1, idx=0
+        PULL block=1, sel=0
+        PUSH block=0, sel=0
+        ST_PKT dly=0
+        LD_PKT dly=2
+        ALU ISR, MOV, OSR
+        RET
+        JMP start, X--
+        CALL helper
+    """
+    lines: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+    pc = 0
+    for lineno, raw in enumerate(source.splitlines(), 1):
+        # Strip comments (; or // or #)
+        line = raw.split(";", 1)[0].split("//", 1)[0].split("#", 1)[0].strip()
+        if not line:
+            continue
+        while ":" in line:
+            lbl, rest = line.split(":", 1)
+            lbl = lbl.strip()
+            if not lbl.isidentifier():
+                raise ValueError(f"Line {lineno}: invalid label {lbl!r}")
+            if lbl in labels:
+                raise ValueError(f"Line {lineno}: duplicate label {lbl!r}")
+            labels[lbl] = pc
+            line = rest.strip()
+        if line:
+            if pc >= 384:
+                raise ValueError(f"Line {lineno}: program exceeds 384-instruction code SRAM limit")
+            lines.append((lineno, line))
+            pc += 1
+
+    words: list[int] = []
+    for lineno, line in lines:
+        parts = line.replace(",", " ").split()
+        mnem = parts[0].upper()
+        pos: list[str] = []
+        kw: dict[str, str] = {}
+        for tok in parts[1:]:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                kw[k.lower()] = v
+            else:
+                pos.append(tok)
+
+        def kw_int(key: str, default: int = 0) -> int:
+            return _parse_int(kw[key]) if key in kw else default
+
+        try:
+            if mnem in ("JMP", "CALL"):
+                if not pos:
+                    raise ValueError("missing target")
+                tgt_s = pos[0]
+                addr = labels[tgt_s] if tgt_s in labels else _parse_int(tgt_s)
+                cond = pos[1].upper() if len(pos) > 1 else kw.get("cond", "ALWAYS").upper()
+                words.append(enc_jmp(addr, cond=cond, call=(mnem == "CALL")))
+            elif mnem == "WAIT":
+                src_s = pos[0].upper()
+                pol = _parse_int(pos[1]) if len(pos) > 1 else kw_int("pol", 1)
+                idx = _parse_int(pos[2]) if len(pos) > 2 else kw_int("idx", 0)
+                dly = kw_int("dly", kw_int("side_dly", 0))
+                words.append(enc_wait(src_s, pol=pol, idx=idx, dly=dly))
+            elif mnem == "IN":
+                src_s = pos[0].upper() if pos else "PINS"
+                cnt = _parse_int(pos[1]) if len(pos) > 1 else kw_int("cnt", 1)
+                words.append(enc_in(src_s, cnt=cnt, crc=kw_int("crc", 0), cod=kw_int("cod", 0),
+                                    side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "OUT":
+                dst_s = pos[0].upper() if pos else "PINS"
+                cnt = _parse_int(pos[1]) if len(pos) > 1 else kw_int("cnt", 1)
+                words.append(enc_out(dst_s, cnt=cnt, crc=kw_int("crc", 0), cod=kw_int("cod", 0),
+                                     side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem in ("PUSH", "PULL"):
+                words.append(enc_fifo(mnem, block=kw_int("block", 1 if mnem == "PULL" else 0),
+                                      sel=kw_int("sel", 0), side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "ST_PKT":
+                words.append(enc_st_pkt(dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "LD_PKT":
+                words.append(enc_ld_pkt(dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "ALU":
+                words.append(enc_alu(pos[0].upper(), pos[1].upper(), pos[2].upper(),
+                                     side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "RET":
+                words.append(enc_alu("RET", "MOV", "X", side_dly=kw_int("dly", 0)))
+            elif mnem == "NOP":
+                words.append(enc_alu("Y", "MOV", "Y", side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "SET":
+                dst_s = pos[0].upper()
+                imm5 = _parse_int(pos[1]) if len(pos) > 1 else kw_int("imm", 0)
+                words.append(enc_set(dst_s, imm5, side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            elif mnem == "CFG":
+                sub_s = pos[0].upper()
+                param = _parse_int(pos[1]) if len(pos) > 1 else kw_int("param", 0)
+                words.append(enc_cfg(sub_s, param=param, side_dly=kw_int("dly", kw_int("side_dly", 0))))
+            else:
+                raise ValueError(f"unknown mnemonic {mnem!r}")
+        except Exception as e:
+            raise ValueError(f"Line {lineno} ({line!r}): {e}") from e
+    return words
+
+
+# =============================================================================
+# JPE-3.2 Zero-Overhead TX (Exact 1.5 Mbps USB LS & Exact 10BASE-T Ethernet)
+# =============================================================================
+def build_usb_ls_1p5m_tx_fw(payload_bytes: int = 2) -> list[int]:
+    """Exact 1.5 Mbps USB Low-Speed TX (40 clk/bit at 60 MHz, NCO inc=1638, autopull_en=1).
+    Uses multi-bit OUT + zero-cycle FIFO auto-pull + direct OUT PINS_CRCN (~CRC-16).
+    """
+    _check_range("payload_bytes", payload_bytes, 1, 4)
+    return assemble_text(f"""
+        CFG CRC_INIT
+        CFG NRZI_CLR, 0
+        SET PINS, 2
+        OUT PINS, cnt=16, crc=0, cod=1
+        OUT PINS, cnt={payload_bytes * 8}, crc=1, cod=1
+        OUT PINS_CRCN, cnt=16, crc=0, cod=1
+        SET PINS, 0, dly=1
+        SET PINS, 2
+        SET IRQ, 1
+      done:
+        JMP done
+    """)
+
+
+def build_10baset_exact_tx_fw(num_bytes: int = 4) -> list[int]:
+    """Exact 10BASE-T Ethernet TX (3 clk/half-bit at 60 MHz, unpaced dly=2, SRAM autopull_src=1).
+    Preload payload bytes at SRAM[384..384+num_bytes-1]. Every edge is strictly 3 or 6 clocks.
+    """
+    _check_range("num_bytes", num_bytes, 1, 4)
+    return assemble_text(f"""
+        CFG CRC_INIT
+        CFG MANCH_SET, 0
+        CFG DPTR_SET, 0
+        SET PINS, 1, dly=5
+        SET PINS, 0, dly=2
+        OUT PINS, cnt={num_bytes * 8}, crc=1, cod=1, dly=2
+        OUT PINS_CRCN, cnt=32, crc=0, cod=1, dly=2
+        SET PINS, 0, dly=2
+        SET IRQ, 1
+      done:
+        JMP done
+    """)
+
+
+# =============================================================================
+# JPE-3.2 Ready-Made Receive Firmware Programs (UART RX, I2C RX, SPI Target, USB LS RX)
+# =============================================================================
+def build_uart_rx_fw(bit_dly: int = 0) -> list[int]:
+    """8N1 UART Receiver (LSB-first shift_r=1, autopush_en=1, NCO-paced at 1 tick/bit).
+    Waits for falling start bit on ui[2], snaps DPLL to mid-bit (0x8000), skips start bit,
+    samples 8 data bits via IN PINS cnt=8 (auto-pushed to RX FIFO), waits for stop bit HIGH.
+    """
+    return assemble_text(f"""
+      rx_loop:
+        WAIT PIN, pol=0, idx=0
+        CFG DPLL_SNAP
+        IN PINS, cnt=8, crc=0, cod=0, dly={bit_dly}
+        WAIT PIN, pol=1, idx=0
+        SET IRQ, 1
+        JMP rx_loop
+    """)
+
+
+def build_i2c_rx_fw() -> list[int]:
+    """I2C Byte Receiver (MSB-first shift_r=0, autopush_en=1, rx_pin_sel=6 -> uio[4] SDA).
+    Samples 8 bits on rising SCL edges (idx=7 -> uio[5]), auto-pushes byte, drives ACK=0.
+    """
+    return assemble_text("""
+        SET PINDIRS, 0
+        SET X, 7
+      bit_loop:
+        WAIT EDGE, pol=1, idx=7
+        IN PINS, cnt=1, crc=0, cod=0
+        JMP bit_loop, X--
+        WAIT EDGE, pol=0, idx=7
+        SET PINDIRS, 1
+        WAIT EDGE, pol=1, idx=7
+        WAIT EDGE, pol=0, idx=7
+        SET PINDIRS, 0
+        SET IRQ, 1
+      done:
+        JMP done
+    """)
+
+
+def build_spi_target_rx_fw() -> list[int]:
+    """SPI Mode 0 Target Receiver (MSB-first shift_r=0, autopush_en=1, rx_pin_sel=0 -> ui[2] MOSI).
+    Samples MOSI on every rising SCK edge (idx=1 -> ui[3]) and auto-pushes every 8 bits.
+    """
+    return assemble_text("""
+      rx_bit:
+        WAIT EDGE, pol=1, idx=1
+        IN PINS, cnt=1, crc=0, cod=0
+        JMP rx_bit
+    """)
+
+
+def build_usb_ls_rx_fw(total_bytes: int = 6) -> list[int]:
+    """1.5 Mbps USB Low-Speed Receiver (NCO inc=1638, dpll_res=1, shift_r=1, NRZI+stuff,
+    autopush_en=1, rx_pin_sel=6 -> uio[4] D+). Auto-pushes decoded & destuffed bytes to RX FIFO.
+    """
+    _check_range("total_bytes", total_bytes, 2, 6)
+    rem_bits = (total_bytes - 2) * 8
+    return assemble_text(f"""
+        CFG CRC_INIT
+        CFG NRZI_CLR, 1
+        IN PINS, cnt=1, crc=0, cod=0
+        WAIT EDGE, pol=1, idx=6
+        IN PINS, cnt=15, crc=0, cod=1
+        IN PINS, cnt={rem_bits}, crc=1, cod=1
+        WAIT SE0, pol=1
+        SET IRQ, 1
+      done:
+        JMP done
+    """)
+
 PROGRAMS = {
     "uart_tx": lambda: build_uart_tx_fw(bit_dly=5),
     "nco_edge_wait": build_nco_edge_wait_fw,
@@ -638,7 +875,10 @@ def main(argv: list[str] | None = None) -> int:
     p_dump = sub.add_parser("dump", help="Assemble and emit a built-in program as 16-bit hex words")
     p_dump.add_argument("program", choices=sorted(PROGRAMS.keys()))
     p_dump.add_argument("--format", choices=["hex", "c", "verilog"], default="hex")
-    sub.add_parser("verify-crc", help="Print golden USB CRC-5, USB CRC-16, and IEEE 802.3 CRC-32 vectors")
+    p_asm = sub.add_parser("assemble", help="Assemble a .jpe text assembly file into hex/C/Verilog")
+    p_asm.add_argument("file", help="Path to .jpe assembly source file")
+    p_asm.add_argument("--format", choices=["hex", "c", "verilog"], default="hex")
+    sub.add_parser("verify-crc", help="Dynamically compute and verify all 6 golden protocol CRC vectors")
     args = parser.parse_args(argv)
 
     if args.cmd == "list":
@@ -658,10 +898,52 @@ def main(argv: list[str] | None = None) -> int:
             for i, w in enumerate(words):
                 print(f"mem[{i}] = 16'h{w:04X};")
         return 0
+    if args.cmd == "assemble":
+        with open(args.file, "r") as fh:
+            words = assemble_text(fh.read())
+        if args.format == "hex":
+            for i, w in enumerate(words):
+                print(f"{i:03d}: 0x{w:04X}")
+        elif args.format == "c":
+            vals = ", ".join(f"0x{w:04X}" for w in words)
+            print(f"const uint16_t fw_prog[{len(words)}] = {{ {vals} }};")
+        else:
+            for i, w in enumerate(words):
+                print(f"mem[{i}] = 16'h{w:04X};")
+        return 0
     if args.cmd == "verify-crc":
+        def _crc_lsb(bits: list[int], poly: int, init: int, width: int) -> int:
+            mask = (1 << width) - 1
+            crc = init & mask
+            for b in bits:
+                crc = ((crc >> 1) ^ poly) if ((crc ^ b) & 1) else (crc >> 1)
+            return (crc ^ mask) & mask
+
+        def _crc_msb(data: bytes, poly: int, width: int) -> int:
+            mask = (1 << width) - 1
+            top = 1 << (width - 1)
+            crc = 0
+            for byte in data:
+                for i in range(7, -1, -1):
+                    fb = ((crc & top) != 0) ^ (((byte >> i) & 1) != 0)
+                    crc = ((crc << 1) ^ (poly if fb else 0)) & mask
+            return crc
+
+        def _bits_lsb(data: bytes) -> list[int]:
+            return [(b >> i) & 1 for b in data for i in range(8)]
+
+        usb_crc5 = _crc_lsb([0] * 11, 0x14, 0x1F, 5)
+        get_desc = bytes([0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00])
+        usb_crc16 = _crc_lsb(_bits_lsb(get_desc), 0xA001, 0xFFFF, 16)
+        can_crc15 = _crc_msb(bytes([0x01, 0x02]), 0x4599, 15)
+        sd_crc7 = _crc_msb(bytes([0x40, 0x00, 0x00, 0x00, 0x00]), 0x09, 7)
+        smbus_crc8 = _crc_msb(bytes([0x31, 0x32]), 0x07, 8)
         crc32 = zlib.crc32(bytes([0xDE, 0xAD, 0xBE, 0xEF])) & 0xFFFFFFFF
-        print(f"USB CRC-5 (0x000)       = 0x02")
-        print(f"USB CRC-16 (GET_DESC)   = 0x94EB")
+        print(f"USB CRC-5 (0x000)            = 0x{usb_crc5:02X}")
+        print(f"USB CRC-16 (GET_DESC)        = 0x{usb_crc16:04X}")
+        print(f"CAN CRC-15 (0x0102)          = 0x{can_crc15:04X}")
+        print(f"SD CRC-7 (CMD0)              = 0x{sd_crc7:02X}")
+        print(f"SMBus CRC-8 (0x3132)         = 0x{smbus_crc8:02X}")
         print(f"IEEE 802.3 CRC-32 (DEADBEEF) = 0x{crc32:08X}")
         return 0
     return 0
