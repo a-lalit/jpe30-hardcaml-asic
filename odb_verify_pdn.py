@@ -23,7 +23,6 @@ def rects_overlap(a, b):
 @click_odb
 def verify(reader, layer):
     block = reader.block
-    dbu = block.getDbUnitsPerMicron()
 
     # Collect all Metal4 specialnet boxes per power net
     net_boxes = {}
@@ -34,12 +33,10 @@ def verify(reader, layer):
             sys.exit(1)
         boxes = []
         for swire in net.getSWires():
-            for box in swire.getWires():
-                if box.isVia():
-                    continue
-                tl = box.getTechLayer()
+            for b in swire.getWires():
+                tl = b.getTechLayer()
                 if tl is not None and tl.getName() == layer:
-                    boxes.append(box.getBox())
+                    boxes.append(odb.Rect(b.xMin(), b.yMin(), b.xMax(), b.yMax()))
         net_boxes[net_name] = boxes
         print(f"[PDN-VERIFY] Net {net_name}: {len(boxes)} {layer} specialnet stripes")
 
