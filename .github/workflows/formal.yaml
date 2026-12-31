@@ -54,7 +54,7 @@ jobs:
           ocaml-compiler: 4.14.2
 
       - name: Install Hardcaml v0.15.0
-        run: opam install -y dune base stdio hardcaml.v0.15.0
+        run: opam install -y dune base stdio ppx_jane ppx_deriving_hardcaml hardcaml.v0.15.0
 
       - name: Build Hardcaml & run Cyclesim + OCaml Reference-Model Lockstep Fuzzer
         run: |
