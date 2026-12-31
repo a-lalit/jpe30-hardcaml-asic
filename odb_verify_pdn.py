@@ -5,17 +5,36 @@
 # exists in that gap in the GDS, as confirmed by KLayout DRC).
 import sys
 import click
-import odb
 from reader import click_odb
 
 
 def rects_overlap(a, b):
-    return (
-        a.xMin() < b.xMax()
-        and a.xMax() > b.xMin()
-        and a.yMin() < b.yMax()
-        and a.yMax() > b.yMin()
-    )
+    # a, b are (x0, y0, x1, y1) tuples
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def transform_box(lx0, ly0, lx1, ly1, ox, oy, orient, w, h):
+    """Map macro-local box (lx0, ly0, lx1, ly1) to die coordinates."""
+    o = str(orient).upper()
+    if o in ("R0", "N"):
+        dx0, dy0, dx1, dy1 = lx0, ly0, lx1, ly1
+    elif o in ("MX", "FS"):
+        dx0, dy0, dx1, dy1 = lx0, h - ly1, lx1, h - ly0
+    elif o in ("MY", "FN"):
+        dx0, dy0, dx1, dy1 = w - lx1, ly0, w - lx0, ly1
+    elif o in ("R180", "S"):
+        dx0, dy0, dx1, dy1 = w - lx1, h - ly1, w - lx0, h - ly0
+    elif o in ("R90", "W"):
+        dx0, dy0, dx1, dy1 = h - ly1, lx0, h - ly0, lx1
+    elif o in ("R270", "E"):
+        dx0, dy0, dx1, dy1 = ly0, w - lx1, ly1, w - lx0
+    elif o in ("MXR90", "FW"):
+        dx0, dy0, dx1, dy1 = ly0, lx0, ly1, lx1
+    elif o in ("MYR90", "FE"):
+        dx0, dy0, dx1, dy1 = h - ly1, w - lx1, h - ly0, w - lx0
+    else:
+        raise ValueError(f"Unsupported macro orientation: {orient!r}")
+    return (ox + dx0, oy + dy0, ox + dx1, oy + dy1)
 
 
 @click.command()
@@ -24,7 +43,7 @@ def rects_overlap(a, b):
 def verify(reader, layer):
     block = reader.block
 
-    # Collect all Metal4 specialnet boxes per power net
+    # Collect all Metal4 specialnet boxes per power net as (x0, y0, x1, y1) tuples
     net_boxes = {}
     for net_name in ("VPWR", "VGND"):
         net = block.findNet(net_name)
@@ -36,7 +55,7 @@ def verify(reader, layer):
             for b in swire.getWires():
                 tl = b.getTechLayer()
                 if tl is not None and tl.getName() == layer:
-                    boxes.append(odb.Rect(b.xMin(), b.yMin(), b.xMax(), b.yMax()))
+                    boxes.append((b.xMin(), b.yMin(), b.xMax(), b.yMax()))
         net_boxes[net_name] = boxes
         print(f"[PDN-VERIFY] Net {net_name}: {len(boxes)} {layer} specialnet stripes")
 
@@ -52,7 +71,11 @@ def verify(reader, layer):
             print(f"[ERROR] SRAM macro instance {inst_name} not found!", file=sys.stderr)
             errors += 1
             continue
-        xform = inst.getTransform()
+        ib = inst.getBBox()
+        ox, oy = ib.xMin(), ib.yMin()
+        master = inst.getMaster()
+        w, h = master.getWidth(), master.getHeight()
+        orient = inst.getOrient()
         for pin_name, exp_net in pin_map.items():
             iterm = inst.findITerm(pin_name)
             if iterm is None:
@@ -75,9 +98,19 @@ def verify(reader, layer):
                 for geom in mpin.getGeometry():
                     tl = geom.getTechLayer()
                     if tl is not None and tl.getName() == layer:
-                        r = odb.Rect(geom.xMin(), geom.yMin(), geom.xMax(), geom.yMax())
-                        xform.apply(r)
-                        pin_boxes.append(r)
+                        pin_boxes.append(
+                            transform_box(
+                                geom.xMin(),
+                                geom.yMin(),
+                                geom.xMax(),
+                                geom.yMax(),
+                                ox,
+                                oy,
+                                orient,
+                                w,
+                                h,
+                            )
+                        )
 
             overlap_stripes = 0
             for sb in net_boxes[exp_net]:
@@ -100,7 +133,10 @@ def verify(reader, layer):
         print(f"[PDN-VERIFY] FAILED with {errors} power connectivity error(s)!", file=sys.stderr)
         sys.exit(1)
 
-    print("[PDN-VERIFY] PASS: Both u_sram0 and u_sram1 (VDD!, VDDARRAY!, VSS!) verified logically and physically connected on Metal4.")
+    print(
+        "[PDN-VERIFY] PASS: Both u_sram0 and u_sram1 (VDD!, VDDARRAY!, VSS!) "
+        "verified logically and physically connected on Metal4."
+    )
 
 
 if __name__ == "__main__":
