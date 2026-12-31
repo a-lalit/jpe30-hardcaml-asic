@@ -268,52 +268,36 @@ def build_call_stack_fw(trigger_overflow: bool = False) -> list[int]:
 
 def build_usb_ls_tx_fw(num_payload_bytes: int = 2) -> list[int]:
     """
-    Wire-Compliant Low-Speed USB (1.5 Mbps) DATA0 Packet TX (closes F7):
-      - True Low-Speed J-state idle: D+=0, D-=1 (SET PINS imm5=2, NRZI_CLR=0)
-      - TX FIFO input stream: [SYNC=0x80, PID=0xC3, payload_0, ..., payload_{N-1}]
-      - Hardware auto-repeat bit-stuffing across PID, payload, AND on-wire CRC-16 trailer!
-        (Every stuffed 0 automatically holds PC & OSR, eliminating any fixed-slot hack.)
+    Wire-Compliant Low-Speed USB (1.5 Mbps) DATA0 Packet TX:
+      - Uses multi-bit OUT (cnt=7 + cnt=1) with exact 3-tick/bit timing (40 clk/bit at NCO inc=4915)
+        and zero-overhead direct hardware ~CRC-16 transmit (OUT PINS_CRCN, cnt=16).
+      - True Low-Speed J-state idle: D+=0, D-=1 (SET PINS imm5=2, NRZI_CLR=0).
+      - TX FIFO input stream: [SYNC=0x80, PID=0xC3, payload_0, ..., payload_{N-1}].
       - On-wire 16-bit inverted CRC-16 trailer followed by 2-bit SE0 EOP and 1-bit LS J idle.
-      - Combine with cfg_reg[13]=1 (NCO pacing) for exact 1.5 Mbps wire cadence at 60 MHz.
+      - Note: For 1-tick/bit streaming with autopull_en=1 (NCO inc=1638), see build_usb_ls_1p5m_tx_fw().
     """
-    return [
-        enc_cfg("CRC_INIT"),                             # 0: Reset CRC-16 (0xFFFF) + ones_cnt=0
-        enc_cfg("STUFF_CLR"),                            # 1: Clear bit-stuff counter
-        enc_cfg("NRZI_CLR", 0),                          # 2: Low-Speed USB J idle state (D+=0, D-=1)
-        enc_set("PINS", 2, side_dly=3),                  # 3: Drive LS J idle (D+=0, D-=1, OE=11)
-        # Transmit SYNC (0x80) + PID (0xC3) with crc=0, cod=1 (NRZI + bit-stuffing):
-        enc_set("Y", 1),                                 # 4: 2 header bytes (SYNC, PID)
-        enc_fifo("PULL", block=1),                       # 5: Pull SYNC then PID
-        enc_set("X", 7),                                 # 6: 8 bits (hardware auto-repeats any stuffed 0!)
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 7: NRZI + bit-stuffing (crc=0)
-        enc_jmp(7, cond="X--"),                          # 8: Loop 8 data bits
-        enc_jmp(5, cond="Y--"),                          # 9: Next header byte
-        # Transmit payload bytes with crc=1, cod=1 (NRZI + bit-stuffing + live CRC-16):
-        enc_set("Y", max(0, num_payload_bytes - 1)),     # 10: Payload byte count - 1
-        enc_fifo("PULL", block=1),                       # 11: Pull next payload byte
-        enc_set("X", 7),                                 # 12: 8 bits (hardware auto-repeats any stuffed 0!)
-        enc_out("PINS", 1, crc=1, cod=1, side_dly=0),    # 13: NRZI + bit-stuffing + CRC-16
-        enc_jmp(13, cond="X--"),                         # 14: Loop 8 data bits
-        enc_jmp(11, cond="Y--"),                         # 15: Next payload byte
-        # Transmit on-wire inverted CRC-16 low byte (~CRC[7:0]):
-        enc_fifo("PULL", block=0, sel=2),                # 16: OSR = CRC[7:0]
-        enc_alu("OSR", "INV", "OSR"),                    # 17: OSR = ~CRC[7:0]
-        enc_set("X", 7),                                 # 18: 8 bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 19: NRZI + bit-stuffing on CRC low byte
-        enc_jmp(19, cond="X--"),                         # 20: Loop 8 bits
-        # Transmit on-wire inverted CRC-16 high byte (~CRC[15:8]):
-        enc_fifo("PULL", block=0, sel=3),                # 21: OSR = CRC[15:8]
-        enc_alu("OSR", "INV", "OSR"),                    # 22: OSR = ~CRC[15:8]
-        enc_set("X", 7),                                 # 23: 8 bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 24: NRZI + bit-stuffing on CRC high byte
-        enc_jmp(24, cond="X--"),                         # 25: Loop 8 bits
-        # EOP: 2 bit-times SE0 (D+=0, D-=0) followed by LS J idle (D+=0, D-=1):
-        enc_set("PINS", 0, side_dly=5),                  # 26: EOP SE0 (D+=0, D-=0, 6 ticks = 2 bit-times)
-        enc_set("PINS", 2, side_dly=2),                  # 27: Return to LS J idle (D+=0, D-=1)
-        enc_set("IRQ", 1),                               # 28: Signal full USB LS packet + EOP complete
-        enc_jmp(29, cond="ALWAYS"),                      # 29: Halt/idle loop
+    prog = [
+        enc_cfg("CRC_INIT"),                             # Reset CRC-16 (0xFFFF) + ones_cnt=0
+        enc_cfg("STUFF_CLR"),                            # Clear bit-stuff counter
+        enc_cfg("NRZI_CLR", 0),                          # Low-Speed USB J idle state (D+=0, D-=1)
+        enc_set("PINS", 2, side_dly=3),                  # Drive LS J idle (D+=0, D-=1, OE=11)
     ]
-
+    total_bytes = 2 + max(0, num_payload_bytes)
+    for idx in range(total_bytes):
+        crc_en = 0 if idx < 2 else 1
+        last_dly = 2 if idx == total_bytes - 1 else 1    # 2 ticks + 1-tick PULL = 3 ticks (40 clk/bit)
+        prog.append(enc_fifo("PULL", block=1))
+        prog.append(enc_out("PINS", 7, crc=crc_en, cod=1, side_dly=2))
+        prog.append(enc_out("PINS", 1, crc=crc_en, cod=1, side_dly=last_dly))
+    # Direct on-wire inverted CRC-16 (16 bits, 3 ticks/bit, zero ALU/PULL gap)
+    prog.append(enc_out("PINS_CRCN", 16, crc=0, cod=1, side_dly=2))
+    # EOP: 2 bit-times SE0 (D+=0, D-=0, 6 ticks) followed by LS J idle (D+=0, D-=1)
+    prog.append(enc_set("PINS", 0, side_dly=5))
+    prog.append(enc_set("PINS", 2, side_dly=2))
+    prog.append(enc_set("IRQ", 1))
+    halt_pc = len(prog)
+    prog.append(enc_jmp(halt_pc, cond="ALWAYS"))
+    return prog
 
 def build_usb_crc16_fw(num_bytes: int = 8) -> list[int]:
     """Hardware USB 2.0 CRC-16 computation firmware (poly=0xA001, seed=0xFFFF, crc_width=01)."""
@@ -358,57 +342,35 @@ def build_usb_crc5_fw() -> list[int]:
 
 def build_10baset_eth_frame_fw(num_bytes: int = 4) -> list[int]:
     """
-    10BASE-T Ethernet Full-Frame true 2-phase IEEE 802.3 Manchester TX + On-Wire CRC-32 FCS (closes F7).
-    Transmits payload bytes AND the 4 inverted CRC-32 FCS bytes on-wire in IEEE 802.3 Manchester,
-    while also pushing the 4 FCS bytes to RX FIFO for host verification.
+    10BASE-T Ethernet Full-Frame true 2-phase IEEE 802.3 Manchester TX + On-Wire CRC-32 FCS.
+    For zero-gap 3/6-clk wire timing with auto-pull (FIFO or SRAM), use build_10baset_eth_sram_fw()
+    with cfg_reg[14]=1 (autopull_en=1), verified in T19.
+    This legacy FIFO-pulled helper uses multi-bit OUT (cnt=8) + direct hardware OUT PINS_CRCN (cnt=32)
+    and pushes the 4 inverted FCS bytes to RX FIFO after transmission for T7.
     """
-    return [
-        enc_cfg("CRC_INIT"),                             # 0: Seed = 0xFFFFFFFF
-        enc_cfg("MANCH_SET", 0),                         # 1: Manchester phase 0
-        enc_set("PINS", 1, side_dly=5),                  # 2: NLP HIGH (100 ns)
-        enc_set("PINS", 0, side_dly=3),                  # 3: Idle LOW before frame
-        enc_set("Y", max(0, num_bytes - 1)),             # 4: Payload byte count - 1
-        enc_fifo("PULL", block=1),                       # 5: Pull payload byte into OSR
-        enc_set("X", 15),                                # 6: 16 half-bits = 8 full Manchester bits
-        enc_out("PINS", 1, crc=1, cod=1, side_dly=0),    # 7: Phase 0 then Phase 1 (+CRC/shift on Phase 1)
-        enc_jmp(7, cond="X--"),                          # 8: Loop 16 half-bits
-        enc_jmp(5, cond="Y--"),                          # 9: Loop payload bytes
-        # FCS byte 0: transmit on-wire AND push to RX FIFO
-        enc_fifo("PULL", block=0, sel=2),                # 10: CRC[7:0]
-        enc_alu("OSR", "INV", "OSR"),                    # 11: OSR = ~CRC[7:0]
-        enc_alu("ISR", "MOV", "OSR"),                    # 12: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 13: Push FCS[0]
-        enc_set("X", 15),                                # 14: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 15: Manchester TX FCS[0]
-        enc_jmp(15, cond="X--"),                         # 16: Loop
-        # FCS byte 1:
-        enc_fifo("PULL", block=0, sel=3),                # 17: CRC[15:8]
-        enc_alu("OSR", "INV", "OSR"),                    # 18: OSR = ~CRC[15:8]
-        enc_alu("ISR", "MOV", "OSR"),                    # 19: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 20: Push FCS[1]
-        enc_set("X", 15),                                # 21: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 22: Manchester TX FCS[1]
-        enc_jmp(22, cond="X--"),                         # 23: Loop
-        # FCS byte 2:
-        enc_fifo("PULL", block=0, sel=4),                # 24: CRC[23:16]
-        enc_alu("OSR", "INV", "OSR"),                    # 25: OSR = ~CRC[23:16]
-        enc_alu("ISR", "MOV", "OSR"),                    # 26: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 27: Push FCS[2]
-        enc_set("X", 15),                                # 28: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 29: Manchester TX FCS[2]
-        enc_jmp(29, cond="X--"),                         # 30: Loop
-        # FCS byte 3:
-        enc_fifo("PULL", block=0, sel=5),                # 31: CRC[31:24]
-        enc_alu("OSR", "INV", "OSR"),                    # 32: OSR = ~CRC[31:24]
-        enc_alu("ISR", "MOV", "OSR"),                    # 33: Copy to ISR
-        enc_fifo("PUSH", block=0),                       # 34: Push FCS[3]
-        enc_set("X", 15),                                # 35: 16 half-bits
-        enc_out("PINS", 1, crc=0, cod=1, side_dly=0),    # 36: Manchester TX FCS[3]
-        enc_jmp(36, cond="X--"),                         # 37: Loop
-        enc_set("PINS", 0, side_dly=2),                  # 38: Return to idle LOW
-        enc_set("IRQ", 1),                               # 39: Signal frame + on-wire FCS complete
-        enc_jmp(40, cond="ALWAYS"),                      # 40: Halt/idle loop
+    prog = [
+        enc_cfg("CRC_INIT"),                             # Seed = 0xFFFFFFFF
+        enc_cfg("MANCH_SET", 0),                         # Manchester phase 0
+        enc_set("PINS", 1, side_dly=5),                  # NLP HIGH (100 ns = 6 clk)
+        enc_set("PINS", 0, side_dly=1),                  # Idle LOW (2 clk + 1-clk PULL = 3 clk)
     ]
+    n = max(1, num_bytes)
+    for _ in range(n):
+        prog.append(enc_fifo("PULL", block=1))
+        prog.append(enc_out("PINS", 8, crc=1, cod=1, side_dly=2))
+    # Direct on-wire 32-bit inverted CRC-32 FCS (32 Manchester bits = 64 half-bits, 3 clk/half-bit)
+    prog.append(enc_out("PINS_CRCN", 32, crc=0, cod=1, side_dly=2))
+    prog.append(enc_set("PINS", 0, side_dly=2))          # Return to idle LOW
+    # Push 4 inverted FCS bytes to RX FIFO after wire is idle
+    for sel in (2, 3, 4, 5):
+        prog.append(enc_fifo("PULL", block=0, sel=sel))
+        prog.append(enc_alu("OSR", "INV", "OSR"))
+        prog.append(enc_alu("ISR", "MOV", "OSR"))
+        prog.append(enc_fifo("PUSH", block=0))
+    prog.append(enc_set("IRQ", 1))
+    halt_pc = len(prog)
+    prog.append(enc_jmp(halt_pc, cond="ALWAYS"))
+    return prog
 
 
 
