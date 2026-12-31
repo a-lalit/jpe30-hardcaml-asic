@@ -1506,3 +1506,112 @@ async def test_20_receive_suite_with_clock_offset_and_jitter(dut):
         assert got_usb == usb_bytes, f"T20D USB LS RX ({label}) FAIL: got {[hex(x) for x in got_usb]}, expected {[hex(x) for x in usb_bytes]}"
 
     dut._log.info("PASS T20 (Receive Suite): UART RX (+/-2% + jitter @ 1.5 Mbps), I2C RX + ACK, SPI Target RX (jittered), & USB LS RX (+/-1.5% + jitter @ 1.5 Mbps) verified!")
+
+
+@cocotb.test()
+async def test_21_codex_sram_prefetch_stall_and_dpll_rx_sel(dut):
+    """T21: Regression tests for Codex review findings:
+    (A) Immediate OUT PINS at PC=0 with autopull_src=1 stalls cleanly until first SRAM prefetch is valid (tx_underrun=0, exact byte).
+    (B) DPLL resync with rx_pin_sel=6 (uio[4]) ignores aggressive noise toggles on default ui[2]."""
+    # --- Part A: Immediate OUT PINS at PC=0 with SRAM auto-pull (no setup instructions before OUT) ---
+    drv = await reset_dut(dut)
+    await drv.load_sram_at(0, 384, [0x00A5])  # First packet byte in SRAM[384] = 0xA5 (LSB-first: 1,0,1,0,0,1,0,1)
+    fw = [
+        jpe_asm.enc_out("PINS", 8, crc=0, cod=0, side_dly=3),  # 0: Immediate OUT at PC=0! (4 clk/bit)
+        jpe_asm.enc_set("IRQ", 1),                             # 1: Signal done
+        jpe_asm.enc_jmp(2, cond="ALWAYS"),                     # 2: Halt
+    ]
+    await drv.load_sram(0, fw)
+    await drv.write_reg(0x10, 0x04)  # shift_r=1 (LSB-first)
+    await drv.write_reg(0x11, 0xC0)  # autopull_en=1 (bit14), autopull_src=1 (bit15)
+
+    wire_bits = []
+    irq_seen = False
+
+    async def mon_tx():
+        nonlocal irq_seen
+        for _ in range(400):
+            await RisingEdge(dut.clk)
+            uo = int(dut.uo_out.value)
+            wire_bits.append((uo >> 1) & 1)
+            if uo & 1:
+                irq_seen = True
+                break
+
+    mt = cocotb.start_soon(mon_tx())
+    await drv.write_reg(0x00, 0x01)
+    await mt
+    assert irq_seen, "T21A FAIL: Immediate SRAM auto-pull OUT did not complete!"
+    status0 = await drv.read_reg(0x01)
+    assert (status0 & 0x02) == 0, f"T21A FAIL: Spurious tx_underrun set on immediate SRAM OUT (status=0x{status0:02X})!"
+    # Locate first '1' bit (LSB of 0xA5 = 1) and sample every 4 cycles at mid-bit (+2)
+    first_1 = next(i for i, b in enumerate(wire_bits) if b == 1)
+    sampled = [wire_bits[first_1 + 2 + 4 * k] for k in range(8)]
+    got_byte = sum(b << k for k, b in enumerate(sampled))
+    assert got_byte == 0xA5, f"T21A FAIL: Expected 0xA5 from immediate SRAM auto-pull OUT, got 0x{got_byte:02X} (bits={sampled})"
+
+    # --- Part B: DPLL resync isolation (rx_pin_sel=6 = uio[4], aggressive noise on default ui[2]) ---
+    usb_bytes = [0x80, 0xC3, 0x5A, 0xA5, 0x12, 0x34]
+    raw_bits = []
+    for b in usb_bytes:
+        for k in range(8):
+            raw_bits.append((b >> k) & 1)
+    stuffed = []
+    ones = 0
+    for b in raw_bits:
+        stuffed.append(b)
+        if b:
+            ones += 1
+            if ones == 6:
+                stuffed.append(0)
+                ones = 0
+        else:
+            ones = 0
+    nrzi_dp = []
+    dp = 0
+    for b in stuffed:
+        if b == 0:
+            dp ^= 1
+        nrzi_dp.append(dp)
+
+    drv = await reset_dut(dut)
+    await drv.load_sram(0, jpe_asm.build_usb_ls_rx_fw(total_bytes=6))
+    await drv.write_reg(0x10, 0x34)  # shift_r=1, stuff_en=1, dpll_res=1
+    await drv.write_reg(0x11, 0x20)  # nco_pace_en=1
+    await drv.write_reg(0x16, 0x40)  # autopush_en=1
+    await drv.write_reg(0x17, 0x06)  # rx_pin_sel=6 -> uio[4] (D+)
+    inc = 1638
+    await drv.write_reg(0x14, inc & 0xFF)
+    await drv.write_reg(0x15, (inc >> 8) & 0xFF)
+    drv.proto_uio = 0x02  # LS J idle
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await drv.write_reg(0x00, 0x01)
+    await ClockCycles(dut.clk, 200)
+
+    # Aggressively toggle default ui[2] (proto_ui bit 0) every 3 cycles throughout USB LS RX on uio[4]!
+    stop_noise = False
+    async def noise_ui2():
+        v = 0
+        while not stop_noise:
+            v ^= 1
+            drv.proto_ui = v
+            drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+            await ClockCycles(dut.clk, 3)
+
+    nt = cocotb.start_soon(noise_ui2())
+    for d in nrzi_dp:
+        drv.proto_uio = ((1 - d) << 1) | d
+        drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+        await ClockCycles(dut.clk, 40)
+    drv.proto_uio = 0x00
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await ClockCycles(dut.clk, 80)
+    drv.proto_uio = 0x02
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await ClockCycles(dut.clk, 120)
+    stop_noise = True
+    await nt
+
+    got_usb = [await drv.read_reg(0x24) for _ in range(6)]
+    assert got_usb == usb_bytes, f"T21B FAIL: DPLL resync perturbed by ui[2] noise! got {[hex(x) for x in got_usb]}, expected {[hex(x) for x in usb_bytes]}"
+    dut._log.info("PASS T21 (Codex P2 Fixes): Immediate PC=0 SRAM auto-pull stall (0xA5, tx_underrun=0) & DPLL rx_pin_sel isolation under ui[2] noise verified!")

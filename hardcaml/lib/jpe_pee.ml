@@ -114,10 +114,7 @@ let create scope (i : _ I.t) =
   (* Fractional NCO / Edge-Sync DPLL *)
   let nco_acc = Always.Variable.reg ~width:17 spec in
   let dpll_tick = bit nco_acc.value 16 in
-  let rx_edge =
-    (i.rx_pin_in ^: rx_pin_prev.value)
-    |: (bit i.rx_hist_pair 0 ^: bit i.rx_hist_pair 1)
-  in
+  let rx_edge = i.rx_pin_in ^: rx_pin_prev.value in
 
   (* Combinational instruction source: fresh code from SRAM or held IR *)
   let instr = mux2 dout_is_code.value i.sram_dout ir.value in
@@ -217,8 +214,21 @@ let create scope (i : _ I.t) =
     &: (select instr 6 4 ==:. 0)
     &: mux2 (bit instr 9) i.tx_fifo_empty i.rx_fifo_full
   in
+  let out_dst = select instr 9 7 in
+  let is_out_stream = (out_dst ==:. 0) |: (out_dst ==:. 1) in
+  let is_sram_ap_stall =
+    cur_valid
+    &: (opcode ==:. 3)
+    &: is_out_stream
+    &: autopull_en
+    &: autopull_src
+    &: (osr_bits_rem.value ==:. 0)
+    &: ~:(pkt_pref_valid.value)
+  in
   let pace_stall = nco_pace_en &: ~:dpll_tick in
-  let stall = (dly_cnt.value <>:. 0) |: is_wait |: is_fblock |: pace_stall in
+  let stall =
+    (dly_cnt.value <>:. 0) |: is_wait |: is_fblock |: is_sram_ap_stall |: pace_stall
+  in
   let exec_en = active &: ~:(pkt_rd_wait.value) &: cur_valid &: ~:stall in
   let bad_exec = exec_en &: ~:cur_is_code in
 
@@ -226,8 +236,6 @@ let create scope (i : _ I.t) =
   let is_cfg = exec_en &: (opcode ==:. 7) in
   let is_in = exec_en &: (opcode ==:. 2) in
   let is_out = exec_en &: (opcode ==:. 3) in
-  let out_dst = select instr 9 7 in
-  let is_out_stream = (out_dst ==:. 0) |: (out_dst ==:. 1) in
   let is_out_crcn = out_dst ==:. 6 in
   let in_src = select instr 9 7 in
   let is_in_stream = (in_src ==:. 0) |: (in_src ==:. 5) in
