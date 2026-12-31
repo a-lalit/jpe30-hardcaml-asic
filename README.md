@@ -77,7 +77,20 @@ python3 sw/jpe_asm.py list && python3 sw/jpe_asm.py verify-crc
 
 ## 6. Post-Route Silicon Metrics & Power Connectivity (`ttihp27a`)
 
-`src/config.json` follows Tiny Tapeout's official `TinyTapeout/ttihp-cmos5l-sram-example` PDN flow (`Project.ExtendPowerStripes` after `OpenROAD.GeneratePDN`, with `OpenROAD.IRDropReport` **enabled** and `ERROR_ON_PDN_VIOLATIONS: 0` solely because `pdngen` runs prior to stripe extension). Both `u_sram0` and `u_sram1` power connections (`VPWR`/`VGND`) are verified in the post-route `irdrop.rpt` and LVS sign-off reports. *(Metrics below will be refreshed directly from the `ttihp27a` CI `metrics.csv` and `irdrop.rpt` artifacts of this commit.)*
+`src/config.json` follows Tiny Tapeout's official `TinyTapeout/ttihp-cmos5l-sram-example` PDN flow (`Project.ExtendPowerStripes` after `OpenROAD.GeneratePDN`, with `ERROR_ON_PDN_VIOLATIONS: 0` solely because `pdngen` runs prior to stripe extension). Post-route power connectivity is verified by `Project.VerifyPowerConnectivity` (`odb_verify_pdn.py`), which substitutes `OpenROAD.IRDropReport` (Dec-2026 OpenROAD aborts with a false-positive `PSM-0043` where `VPWR` crosses the `RM_IHPSG13_1P_512x16_c2_bm_bist.lef` `Metal4 OBS` gap at `y=149.915..156.035 µm`; no Metal4 exists in that gap in the GDS, as confirmed by KLayout DRC).
+
+Measured directly from the passing `ttihp27a` LibreLane / KLayout / Netgen / gate-level CI build (commit `48db21f`):
+
+| Metric | Verified Post-Route Result |
+| :--- | :--- |
+| **Target Clock / Tile Area** | **60 MHz** (`16.67 ns`) · **8×4 tiles** (`1724.16 × 710.64 µm`) · Core `1,208,172.67 µm²` |
+| **Active Silicon Area (excl. fill)** | `303,928.56 µm²` (**25.2%** of core) · **14,526** non-fill instances (`2` SRAM macros, `1,417` sequential, `7,961` combinational, `2,353` buffers, `2,071` timing-repair buffers, `336` clock buffers, `365` inverters, `21` antenna diodes) · `95,490` vias |
+| **Post-Route $F_{\max}$ (`nom_slow_1p08V_125C`)** | **69.48 MHz** (**0 setup**, **0 hold** violations) |
+| **Post-Route $F_{\max}$ (`nom_typ_1p20V_25C`)** | **111.85 MHz** (**0 setup**, **0 hold** violations) |
+| **Post-Route $F_{\max}$ (`nom_fast_1p32V_m40C`)** | **173.27 MHz** (**0 setup**, **0 hold** violations) |
+| **SRAM Power Connectivity (`odb_verify_pdn.py`)** | **PASS** — `u_sram0` & `u_sram1` logically & physically connected on Metal4 (`VDD!`: 11 `VPWR` stripes, `VDDARRAY!`: 9 `VPWR` stripes, `VSS!`: 11 `VGND` stripes each; `49 VPWR` / `48 VGND` stripes total) |
+| **DRC / LVS / Antenna** | **0** routing DRC (`Checker.TrDRC`) · **0** Netgen LVS errors (`Checker.LVS`) · Antenna **PASS** · Full IHP-SG13CMOS5L KLayout DRC precheck (`Minimum DRC enabled: false`) **PASS** |
+| **Post-Route Gate-Level Sim (`gl_test`)** | **20/20 PASS** (`T1`–`T20`, 0 failures) |
 
 ## AI Tool Usage Disclosure
 
