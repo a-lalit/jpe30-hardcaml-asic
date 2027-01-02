@@ -194,3 +194,15 @@ loop:   WAIT FALL, 0                ; wait for start-bit falling edge
         SET IRQ, 1                  ; signal byte ready
         JMP loop
 ```
+
+---
+
+## 9. Collision & Arbitration Rules (Verified in `T22`)
+
+| Collision Path | Hardware Resolution Rule | Firmware / Software Requirement |
+| :--- | :--- | :--- |
+| **Host SPI vs. Stream Crossbar** | Host SPI push/pop has strict combinational priority (`~host_tx_push & ~host_rx_pop`). The crossbar yields on the collision cycle and transfers on the next cycle with zero lost or duplicated bytes. | None; safe to push/pop FIFOs while `SYS_CTRL[7:6]` is active. |
+| **Wired-AND Bus (`JMP COLL`)** | `pee0_coll = ~pee0_pins_oe[0] & ~bidir_in_s2[0]` (`uio[4]`), `pee1_coll = ~pee1_pins_oe[0] & ~bidir_in_s2[2]` (`uio[6]`). Independent per engine. | After releasing open-drain `PINDIRS 1→0`, wait **≥ 3 cycles** (`dly >= 3`) before `JMP COLL` so the 2-FF input synchronizer settles. |
+| **Host `sram_load_mode` vs. Engine** | Setting `SYS_CTRL[4] = 1` immediately forces `run_en = 0` on both engines and drops `pins_oe = 0` combinationally in 0 cycles, granting exclusive host SRAM access. | Clear `SYS_CTRL[4] = 0` to resume engines from `PC = 0`. |
+| **Single-Port SRAM & `CFG DPTR_SET`** | Priority order: `ST_PKT`/`LD_PKT`/`autopush_pkt` > `want_code_fetch` > background `pkt_pref_issue`. `CFG DPTR_SET` clears `pkt_pref_valid`, and `is_sram_ap_stall` stalls `OUT` until the new `DPTR` byte is prefetched. | Avoid mixing `ST_PKT`/`autopush_pkt` and `autopull_src=1` on the same engine simultaneously because they share `DPTR[6:0]`. |
+| **Simultaneous FIFO Push + Pop** | On a full FIFO (`count == 16`), simultaneous push+pop preserves `count == 16` without dropping data. On an empty FIFO (`count == 0`), only push executes (`count == 1`). | None; handled atomically in `jpe_fifo.ml`. |

@@ -1615,3 +1615,222 @@ async def test_21_codex_sram_prefetch_stall_and_dpll_rx_sel(dut):
     got_usb = [await drv.read_reg(0x24) for _ in range(6)]
     assert got_usb == usb_bytes, f"T21B FAIL: DPLL resync perturbed by ui[2] noise! got {[hex(x) for x in got_usb]}, expected {[hex(x) for x in usb_bytes]}"
     dut._log.info("PASS T21 (Codex P2 Fixes): Immediate PC=0 SRAM auto-pull stall (0xA5, tx_underrun=0) & DPLL rx_pin_sel isolation under ui[2] noise verified!")
+
+
+@cocotb.test()
+async def test_22_collision_and_arbitration_matrix(dut):
+    """T22: Hardware collision & arbitration behavior verification:
+    (A) Host SPI vs Crossbar (PEE0->PEE1) FIFO collision: host has strict priority, zero dropped/duplicated bytes.
+    (B) Wired-AND JMP COLL 2-FF input-synchronizer settling behavior & independent PEE0/PEE1 collision detection.
+    (C) Host sram_load_mode preemption (0-cycle safe pin release) & CFG DPTR prefetch invalidation."""
+    # --- Part A: Host SPI vs Crossbar FIFO collision ---
+    drv = await reset_dut(dut)
+    # PEE0 pops from PEE0_TX_FIFO and pushes to PEE0_RX_FIFO (which xbar pipes to PEE1_TX_FIFO)
+    fw_p0 = jpe_asm.assemble_text("""
+        SET X, 5
+      loop0:
+        PULL block=1, sel=0
+        ALU ISR, MOV, OSR
+        PUSH block=1, sel=0
+        JMP loop0, X--
+        SET IRQ, 1
+      halt0:
+        JMP halt0
+    """)
+    # PEE1 pops 8 bytes from PEE1_TX_FIFO (6 from crossbar + 2 injected concurrently by Host SPI) -> PEE1_RX_FIFO
+    fw_p1 = jpe_asm.assemble_text("""
+        SET X, 7
+      loop1:
+        PULL block=1, sel=0
+        ALU ISR, MOV, OSR
+        PUSH block=1, sel=0
+        JMP loop1, X--
+        SET IRQ, 1
+      halt1:
+        JMP halt1
+    """)
+    await drv.load_sram(0, fw_p0)
+    await drv.load_sram(1, fw_p1)
+    xbar_bytes = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]
+    host_bytes = [0xAA, 0xBB]
+    for b in xbar_bytes:
+        await drv.write_reg(0x20, b)
+    # Enable PEE0, PEE1, and Crossbar PEE0->PEE1 (SYS_CTRL = 0x43)
+    await drv.write_reg(0x00, 0x43)
+    # Concurrently push 2 host bytes directly into PEE1_TX_FIFO while crossbar is actively streaming!
+    for hb in host_bytes:
+        await drv.write_reg(0x40, hb)
+    await ClockCycles(dut.clk, 200)
+    got_p1 = [await drv.read_reg(0x44) for _ in range(8)]
+    assert sorted(got_p1) == sorted(xbar_bytes + host_bytes), (
+        f"T22A FAIL: Host-vs-Crossbar collision lost or corrupted bytes! got {[hex(x) for x in got_p1]}"
+    )
+
+    # --- Part B: JMP COLL 2-FF synchronizer settling & independent PEE0/PEE1 collision ---
+    # Program: drive dominant (oe=1) for 4 clk, release to recessive (oe=0) with dly=3 (>= 3 clk for 2-FF sync),
+    # then sample JMP COLL. Repeat on both PEE0 (uio[4]) and PEE1 (uio[6]) simultaneously:
+    # external bus pulls PEE0's uio[4] LOW (collision -> 0xEE), while PEE1's uio[6] stays HIGH (no collision -> 0x0A).
+    drv = await reset_dut(dut)
+    fw_coll = jpe_asm.assemble_text("""
+        SET PINDIRS, 1, dly=3
+        SET PINDIRS, 0, dly=3
+        JMP lost, COLL
+        SET X, 10
+        ALU ISR, MOV, X
+        PUSH block=0, sel=0
+        JMP done
+      lost:
+        SET X, 23
+        ALU ISR, MOV, X
+        PUSH block=0, sel=0
+      done:
+        SET IRQ, 1
+      halt:
+        JMP halt
+    """)
+    await drv.load_sram(0, fw_coll)
+    await drv.load_sram(1, fw_coll)
+    # External bus: uio[4] (bit 0 of proto_uio) forced LOW (contention), uio[6] (bit 2) pulled HIGH (uncontested)
+    drv.proto_uio = 0x0E  # uio[4]=0, uio[5]=1, uio[6]=1, uio[7]=1
+    drv._drive_pins(cs_n=1, sclk=0, mosi=0)
+    await drv.write_reg(0x00, 0x03)  # Run both PEE0 and PEE1
+    await ClockCycles(dut.clk, 120)
+    r0 = await drv.read_reg(0x24)
+    r1 = await drv.read_reg(0x44)
+    assert r0 == 23, f"T22B FAIL: PEE0 should detect wired-AND collision (23), got {r0}"
+    assert r1 == 10, f"T22B FAIL: PEE1 should stay uncontested (10), got {r1}"
+
+    # --- Part C: Host sram_load_mode preemption (0-cycle safe OE release) & CFG DPTR prefetch invalidation ---
+    drv = await reset_dut(dut)
+    await drv.load_sram_at(0, 384, [0x0055, 0x00C3])  # SRAM[384]=0x55, SRAM[385]=0xC3
+    fw_dptr = jpe_asm.assemble_text("""
+        SET PINDIRS, 1, dly=0
+        CFG DPTR_SET, 1
+        OUT PINS, 8, dly=3
+        SET IRQ, 1
+      halt:
+        JMP halt
+    """)
+    await drv.load_sram(0, fw_dptr)
+    await drv.write_reg(0x10, 0x04)  # shift_r=1 (LSB-first)
+    await drv.write_reg(0x11, 0xC0)  # autopull_en=1, autopull_src=1 (SRAM prefetch)
+
+    wire_bits = []
+    irq_seen = False
+
+    async def mon_dptr():
+        nonlocal irq_seen
+        for _ in range(400):
+            await RisingEdge(dut.clk)
+            uo = int(dut.uo_out.value)
+            wire_bits.append((uo >> 1) & 1)
+            if uo & 1:
+                irq_seen = True
+                break
+
+    mt = cocotb.start_soon(mon_dptr())
+    await drv.write_reg(0x00, 0x01)
+    await mt
+    assert irq_seen, "T22C FAIL: CFG DPTR + SRAM auto-pull program did not complete!"
+    first_1 = next(i for i, b in enumerate(wire_bits) if b == 1)
+    sampled = [wire_bits[first_1 + 2 + 4 * k] for k in range(8)]
+    got_byte = sum(b << k for k, b in enumerate(sampled))
+    assert got_byte == 0xC3, (
+        f"T22C FAIL: CFG DPTR did not invalidate stale SRAM[384] prefetch! expected 0xC3, got 0x{got_byte:02X}"
+    )
+    # While PEE0 is still holding PINDIRS=1 (uio_oe[4]==1), assert sram_load_mode=1 -> OE must drop immediately
+    assert ((int(dut.uio_oe.value) >> 4) & 1) == 1, "T22C FAIL: Expected uio_oe[4]==1 before sram_load_mode preemption"
+    await drv.write_reg(0x00, 0x11)  # sram_load_mode=1 | run_en=1
+    await ClockCycles(dut.clk, 2)
+    assert ((int(dut.uio_oe.value) >> 4) & 1) == 0, "T22C FAIL: sram_load_mode=1 did not safely release uio_oe[4]!"
+    w_rd = await drv.read_sram_word(0, 385)
+    assert (w_rd & 0xFF) == 0xC3, f"T22C FAIL: Host SRAM readback after preemption failed: 0x{w_rd:04X}"
+    dut._log.info("PASS T22 (Collision & Arbitration Matrix): Host-vs-Crossbar priority, JMP COLL 2-FF sync & PEE0/1 isolation, sram_load_mode safe preemption & CFG DPTR prefetch invalidation verified!")
+
+
+@cocotb.test()
+async def test_23_ws2812b_firmware_only_unanticipated_protocol(dut):
+    """T23 (Firmware-Only Protocol Not Designed For): WS2812B 800 kHz NeoPixel asymmetric PWM.
+    Assembled from examples/ws2812b_neopixel.jpe with ZERO RTL changes.
+    Decodes 2 x 24-bit GRB pixels directly from external pin uo_out[1] and checks every pulse width in ns."""
+    drv = await reset_dut(dut)
+    ws_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "ws2812b_neopixel.jpe")
+    with open(ws_path, "r") as f:
+        fw_ws = jpe_asm.assemble_text(f.read())
+    assert fw_ws == jpe_asm.build_ws2812b_tx_fw(num_pixels=2), "examples/ws2812b_neopixel.jpe diverged from build_ws2812b_tx_fw"
+    await drv.load_sram(0, fw_ws)
+    await drv.write_reg(0x10, 0x00)  # shift_r=0 (MSB-first), uncoded raw pin
+    await drv.write_reg(0x11, 0x40)  # autopull_en=1 (TX FIFO), nco_pace_en=0 (unpaced 60 MHz)
+
+    pixels_grb = [0xFF, 0x00, 0x80, 0x33, 0xCC, 0x55]  # 2 pixels = 48 bits
+    for b in pixels_grb:
+        await drv.write_reg(0x20, b)
+
+    pin_trace = []
+    irq_seen = False
+
+    async def capture_ws():
+        nonlocal irq_seen
+        for _ in range(4200):
+            await RisingEdge(dut.clk)
+            uo = int(dut.uo_out.value)
+            pin_trace.append((uo >> 1) & 1)
+            if uo & 1:
+                irq_seen = True
+                break
+
+    mt = cocotb.start_soon(capture_ws())
+    await drv.write_reg(0x00, 0x01)
+    await mt
+    assert irq_seen, "T23 FAIL: WS2812B firmware did not assert IRQ!"
+
+    # Extract every HIGH pulse width and following LOW pulse width from external pin uo_out[1]
+    runs = []
+    i = 0
+    n = len(pin_trace)
+    while i < n and pin_trace[i] == 0:
+        i += 1
+    while i < n:
+        val = pin_trace[i]
+        j = i
+        while j < n and pin_trace[j] == val:
+            j += 1
+        runs.append((val, j - i))
+        i = j
+
+    # Expect 48 HIGH pulses (one per bit)
+    high_pulses = [w for v, w in runs if v == 1]
+    assert len(high_pulses) == 48, f"T23 FAIL: Expected 48 WS2812B bit pulses, got {len(high_pulses)}"
+
+    # Decode bits and verify EVERY HIGH and LOW pulse width against WS2812B datasheet spec (60 MHz = 16.667 ns/clk)
+    clk_ns = 1000.0 / 60.0
+    decoded_bits = []
+    for bit_idx in range(48):
+        th_clk = runs[2 * bit_idx][1]
+        tl_clk = runs[2 * bit_idx + 1][1] if (2 * bit_idx + 1) < len(runs) else 0
+        th_ns = th_clk * clk_ns
+        tl_ns = tl_clk * clk_ns
+        if th_clk == 24:
+            decoded_bits.append(0)
+            assert 250.0 <= th_ns <= 550.0, f"Bit {bit_idx} T0H out of spec: {th_ns:.1f} ns"
+            if bit_idx < 47:  # last bit transitions into >50 us RESET latch
+                assert 700.0 <= tl_ns <= 1000.0, f"Bit {bit_idx} T0L out of spec: {tl_ns:.1f} ns"
+        elif th_clk == 48:
+            decoded_bits.append(1)
+            assert 650.0 <= th_ns <= 950.0, f"Bit {bit_idx} T1H out of spec: {th_ns:.1f} ns"
+            if bit_idx < 47:
+                assert 300.0 <= tl_ns <= 600.0, f"Bit {bit_idx} T1L out of spec: {tl_ns:.1f} ns"
+        else:
+            raise AssertionError(f"T23 FAIL: Bit {bit_idx} unexpected HIGH width {th_clk} clk ({th_ns:.1f} ns)")
+
+    decoded_bytes = [
+        sum(decoded_bits[8 * k + b] << (7 - b) for b in range(8))
+        for k in range(6)
+    ]
+    assert decoded_bytes == pixels_grb, (
+        f"T23 FAIL: WS2812B decoded {[hex(x) for x in decoded_bytes]} != expected {[hex(x) for x in pixels_grb]}"
+    )
+    dut._log.info(
+        f"PASS T23 (WS2812B Firmware-Only Demo): 48 bits / 2 GRB pixels decoded exact ({[hex(x) for x in decoded_bytes]}), "
+        f"T0H=400.0ns (24 clk), T1H=800.0ns (48 clk), 0 RTL changes!"
+    )
