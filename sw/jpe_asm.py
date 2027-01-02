@@ -842,8 +842,41 @@ def build_usb_ls_rx_fw(total_bytes: int = 6) -> list[int]:
         JMP done
     """)
 
+
+def build_ws2812b_tx_fw(num_pixels: int = 2) -> list[int]:
+    """WS2812B (NeoPixel) 800 kHz asymmetric-PWM LED protocol — 100% firmware, 0 RTL changes.
+    60 MHz clock (16.67 ns/clk): 1 bit = 75 clocks (1.250 us exact):
+      Bit '0': T0H = 24 clk (400.0 ns), T0L = 51 clk (850.0 ns)
+      Bit '1': T1H = 48 clk (800.0 ns), T1L = 27 clk (450.0 ns)
+    Streams 24-bit GRB pixels from TX FIFO with autopull_en=1, shift_r=0 (MSB-first)."""
+    if not (1 <= num_pixels <= 32):
+        raise ValueError("num_pixels must be in 1..32")
+    return assemble_text(f"""
+        SET Y, {num_pixels - 1}
+      pixel_loop:
+        SET X, 23
+      bit_loop:
+        SET PINS, 1, dly=7
+        SET PINS, 1, dly=7
+        SET PINS, 1, dly=7
+        OUT PINS, 1, dly=7
+        ALU X, MOV, X, dly=7
+        ALU X, MOV, X, dly=7
+        SET PINS, 0, dly=7
+        SET PINS, 0, dly=7
+        SET PINS, 0, dly=7
+        SET PINS, 0, dly=0
+        JMP bit_loop, X--
+        JMP pixel_loop, Y--
+        SET IRQ, 1
+      halt:
+        JMP halt
+    """)
+
+
 PROGRAMS = {
     "uart_tx": lambda: build_uart_tx_fw(bit_dly=5),
+    "ws2812b_tx": lambda: build_ws2812b_tx_fw(num_pixels=2),
     "nco_edge_wait": build_nco_edge_wait_fw,
     "spi_mode0": build_spi_mode0_fw,
     "spi_mode3": build_spi_mode3_fw,

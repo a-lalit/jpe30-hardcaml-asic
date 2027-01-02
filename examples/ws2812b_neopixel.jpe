@@ -1,0 +1,30 @@
+; WS2812B (NeoPixel) 800 kHz Asymmetric-PWM LED Protocol
+; Written 100% in JPE-3.2 assembly firmware — ZERO RTL changes!
+;
+; Target: 60 MHz clock (16.67 ns/clk). 1 bit = 75 clocks = 1.250 us (800.0 kHz):
+;   Bit '0': T0H = 24 clk (400.0 ns), T0L = 51 clk (850.0 ns) [spec: 400±150 / 850±150 ns]
+;   Bit '1': T1H = 48 clk (800.0 ns), T1L = 27 clk (450.0 ns) [spec: 800±150 / 450±150 ns]
+;   Reset  : line held LOW after IRQ (>50 us latch)
+;
+; Engine config: shift_r=0 (MSB-first), autopull_en=1 (TX FIFO), unpaced (nco_pace_en=0).
+; Streams 2 x 24-bit GRB pixels (6 bytes) directly from TX FIFO with zero byte-boundary jitter.
+
+  SET Y, 1                 ; Y+1 = 2 pixels (48 bits = 6 GRB bytes)
+pixel_loop:
+  SET X, 23                ; X+1 = 24 bits per pixel (G[7:0], R[7:0], B[7:0])
+bit_loop:
+  SET PINS, 1, dly=7       ; T0H part 1:  8 clk HIGH
+  SET PINS, 1, dly=7       ; T0H part 2: 16 clk HIGH
+  SET PINS, 1, dly=7       ; T0H part 3: 24 clk HIGH (400.0 ns)
+  OUT PINS, 1, dly=7       ; Data bit:    8 clk (auto-pulls next byte on bit 0)
+  ALU X, MOV, X, dly=7     ; Hold data:  16 clk
+  ALU X, MOV, X, dly=7     ; Hold data:  24 clk (if '1': T1H = 48 clk = 800.0 ns)
+  SET PINS, 0, dly=7       ; T1L part 1:  8 clk LOW
+  SET PINS, 0, dly=7       ; T1L part 2: 16 clk LOW
+  SET PINS, 0, dly=7       ; T1L part 3: 24 clk LOW
+  SET PINS, 0, dly=0       ; T1L part 4: 25 clk LOW
+  JMP bit_loop, X--        ; +2 clk LOW -> T1L = 27 clk (450 ns), T0L = 51 clk (850 ns)
+  JMP pixel_loop, Y--      ; Next pixel (+2 clk LOW on bit 23 = +33.3 ns, within ±150 ns)
+  SET IRQ, 1               ; Frame complete; pin stays LOW for >50 us RESET latch
+halt:
+  JMP halt
